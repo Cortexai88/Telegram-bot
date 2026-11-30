@@ -80,9 +80,14 @@ timeout /t 3 /nobreak >nul
 :retry
 move /y "{new}" "{exe}" >nul 2>nul
 if errorlevel 1 (timeout /t 2 /nobreak >nul & goto retry)
+set PYINSTALLER_RESET_ENVIRONMENT=1
 start "" "{exe}"
 del "%~f0"
 ''')
-    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000)  # CREATE_NO_WINDOW
+    # Purani exe ke PyInstaller env vars nayi exe tak na jayen, warna woh purana (delete ho chuka)
+    # temp folder dhoondti hai: "Failed to load Python DLL ... _MEIxxxx\python311.dll".
+    clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI", "_MEI"))}
+    clean["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, env=clean)  # CREATE_NO_WINDOW
     log.info("Update download ho gaya, app dobara khul rahi hai...")
     os._exit(0)
