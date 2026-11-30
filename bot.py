@@ -23,7 +23,7 @@ ENV_PATH = os.path.join(BASE_DIR, ".env")
 from dotenv import load_dotenv  # noqa: E402
 from telethon import TelegramClient, events  # noqa: E402
 
-from signal_parser import parse, Signal  # noqa: E402
+from signal_parser import parse, Signal, resolve  # noqa: E402
 from mt5_trader import Trader  # noqa: E402
 
 _handlers = [logging.FileHandler("bot.log", encoding="utf-8")]
@@ -155,6 +155,7 @@ async def main():
         try:
             result = parse(text, cfg["SIGNAL_ALIASES"])
             if isinstance(result, Signal):
+                resolve(result)
                 log.info("SIGNAL: %s", result)
                 trader.open_signal(result, event.id)
             elif result:

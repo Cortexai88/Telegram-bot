@@ -32,6 +32,8 @@ DEFAULT_RULES = {
     "min_tps": 0,
     "only_market_orders": False,  # true = limit/stop signals skip
     "trading_hours_utc": [],      # e.g. [7, 20] = sirf 07:00-20:00 UTC
+    "pip_size": {"XAUUSD": 0.1},  # pips wale signals ke liye: gold 1 pip = 0.1
+    "zone_entry": "middle",       # zone mein entry: near / middle / far
 }
 
 
@@ -116,6 +118,12 @@ class Rules:
 
     def taken(self):
         self._count += 1
+
+    def pip_sizes(self):
+        return self.rules.get("pip_size") or {}
+
+    def zone_entry(self):
+        return str(self.rules.get("zone_entry") or "middle").lower()
 
     def lot_for(self, symbol):
         v = (self.rules.get("lot_per_symbol") or {}).get(symbol)

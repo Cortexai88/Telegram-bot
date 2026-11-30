@@ -104,7 +104,11 @@ class Trader:
         if self.cfg["REQUIRE_SL"] and sig.sl is None:
             log.warning("SL nahi diya gaya, signal skip: %s", sig)
             return
-        tps = sig.tps[: self.cfg["MAX_TPS"]] or [None]
+        n = max(1, self.cfg["MAX_TPS"])
+        if getattr(sig, "tp_open", False):        # "TP3 Open": aakhri trade bina TP ke
+            tps = sig.tps[: n - 1] + [None]
+        else:
+            tps = sig.tps[:n] or [None]
 
         if mt5:
             tick = mt5.symbol_info_tick(sym)
@@ -128,6 +132,15 @@ class Trader:
                     log.warning("Price %.5f entry %.5f se door hai, skip.", market, sig.entry)
                     return
                 kind = "LIMIT" if ((sig.side == "BUY") == (market > sig.entry)) else "STOP"
+        if kind != "MARKET" and sig.entry:
+            buy = sig.side == "BUY"
+            in_zone = sig.entry_range and sig.entry_range[0] <= market <= sig.entry_range[1]
+            # Price pehle hi entry se behtar jagah par hai: limit order MT5 reject karega, market lagao
+            already = (kind == "LIMIT" and ((buy and market <= sig.entry) or (not buy and market >= sig.entry))) \
+                or (kind == "STOP" and ((buy and market >= sig.entry) or (not buy and market <= sig.entry)))
+            if mt5 and (in_zone or already):
+                log.info("Price %.5f zone/entry par pehle hi hai, market order lag raha hai.", market)
+                kind = "MARKET"
         if kind != "MARKET":
             price = sig.entry
 

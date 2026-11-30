@@ -1,4 +1,4 @@
-from signal_parser import parse
+from signal_parser import parse, resolve, Signal
 
 samples = [
     "XAUUSD BUY @ 2350\nSL 2340\nTP1 2355\nTP2 2360\nTP3 2370",
@@ -11,6 +11,19 @@ samples = [
     "Close half and set breakeven",
     "Good morning traders! Market is volatile today",
     "US30 BUY 39050 SL 38950 TP 39200",
+    # E Class Premium format (pips)
+    "XAUUSD: 40 (1)\n\nBUY LIMIT:3599-3595\n\nSL: OUT ZONE OF 100 PIPS\n\nTP.1 100PIPS\nTP:2 150PIPS\nTo:3 Open.\nUse Small lots only.",
+    "XAUUSD: 39 (3)\n\nSELL LIMIT:3733-3737\n\nSL: OUT ZONE OF 100 PIPS\n\nTP.1 100PIPS\nTP:2 150PIPS\nTo:3 Open.\nUse Small lots only.",
 ]
 for s in samples:
-    print(repr(s.splitlines()[0]), "->", parse(s))
+    r = parse(s)
+    if isinstance(r, Signal):
+        resolve(r)
+    print(repr(s.splitlines()[0]), "->", r)
+
+# E Class Premium check
+r = resolve(parse(samples[-2]))
+assert (r.side, r.order_kind, r.entry, r.sl, r.tps, r.tp_open) == ("BUY", "LIMIT", 3597.0, 3585.0, [3607.0, 3612.0], True), r
+r = resolve(parse(samples[-1]))
+assert (r.side, r.entry, r.sl, r.tps) == ("SELL", 3735.0, 3747.0, [3725.0, 3720.0]), r
+print("E Class Premium format: OK")

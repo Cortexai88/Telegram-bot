@@ -37,7 +37,7 @@ import bot  # noqa: F401  (.env helpers, config, base folder)
 from bot import ENV_PATH, ensure_env_file, set_env, env, load_cfg, log
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
-from signal_parser import parse, Signal
+from signal_parser import parse, Signal, resolve
 from mt5_trader import Trader
 from rules import Rules
 import updater
@@ -230,8 +230,10 @@ class BotEngine:
                 aliases.update(rules.aliases())
                 result = parse(text, aliases)
                 if isinstance(result, Signal):
-                    log.info("SIGNAL: %s %s entry=%s SL=%s TP=%s", result.side, result.symbol,
-                             result.entry, result.sl, result.tps)
+                    resolve(result, rules.pip_sizes(), rules.zone_entry())
+                    log.info("SIGNAL: %s %s %s entry=%s SL=%s TP=%s%s", result.side, result.order_kind,
+                             result.symbol, result.entry, result.sl, result.tps,
+                             " + 1 open" if result.tp_open else "")
                     ok, why = rules.check(result, text)
                     if not ok:
                         log.warning("Signal skip (rules): %s", why)

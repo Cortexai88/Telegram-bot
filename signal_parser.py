@@ -46,6 +46,9 @@ class Signal:
     entry_range: Optional[tuple] = None
     sl: Optional[float] = None
     tps: List[float] = field(default_factory=list)
+    sl_pips: Optional[float] = None    # "SL: OUT ZONE OF 100 PIPS"
+    tp_pips: List[float] = field(default_factory=list)   # "TP.1 100PIPS"
+    tp_open: bool = False              # "TP3 Open" = ek trade bina TP ke
 
 
 @dataclass
@@ -111,15 +114,37 @@ def parse(text: str, extra_aliases: Optional[dict] = None):
     side = {"LONG": "BUY", "SHORT": "SELL"}.get(side_m.group(1), side_m.group(1))
     kind = side_m.group(3) or "MARKET"
 
-    sl = None
-    m = re.search(r"\b(SL|S/L|STOP\s*LOSS|STOPLOSS)\b\s*[:@=\-]?\s*" + NUM, t)
+    sl, sl_pips = None, None
+    m = re.search(r"\b(?:SL|S/L|STOP\s*LOSS|STOPLOSS)\b[^\n]*?" + NUM + r"\s*PIPS?\b", t)
     if m:
-        sl = float(m.group(2))
+        sl_pips = float(m.group(1))
+    else:
+        m = re.search(r"\b(SL|S/L|STOP\s*LOSS|STOPLOSS)\b\s*[:@=\-]?\s*" + NUM, t)
+        if m:
+            sl = float(m.group(2))
 
-    tps = []
-    # "TP1 2355", "TP: 2345", "TP 190.50 190.00", "Take profit 2 1.0900"
-    for m in re.finditer(r"\b(?:TP|T/P|TAKE\s*PROFIT|TARGET)(\d)?S?\b[ \t]*[:@=\-]?[ \t]*((?:\d+(?:\.\d+)?[ \t]*)+)", t):
-        tps.extend(float(x) for x in m.group(2).split())
+    tps, tp_pips, tp_open = [], [], False
+    # Line wise: "TP.1 100PIPS", "TP:2 150PIPS", "To:3 Open", "TP1 2355", "TP: 2345", "TP 190.50 190.00"
+    tp_line = re.compile(r"^\s*(?:TP|T/P|TO|TARGET|TAKE\s*PROFIT)S?\s*[\.:\-]?\s*"
+                         r"(?:(\d)\s*[\.:\-)](?!\d)\s*|(\d)\s+(?=\d|OPEN))?(.*)$")
+    for line in t.splitlines():
+        m = tp_line.match(line)
+        if not m:
+            continue
+        rest = m.group(3).strip()
+        if re.match(r"OPEN\b", rest):
+            tp_open = True
+            continue
+        if not re.match(r"\d", rest):
+            continue
+        nums = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", rest.split("PIP")[0] if "PIP" in rest else rest)]
+        if "PIP" in rest:
+            tp_pips.extend(nums[:1])
+        else:
+            tps.extend(nums)
+    if not tps and not tp_pips:   # ek line mein sab: "US30 BUY 39050 SL 38950 TP 39200"
+        for m in re.finditer(r"\b(?:TP|T/P|TAKE\s*PROFIT|TARGET)(\d)?S?\b[ \t]*[:@=\-]?[ \t]*((?:\d+(?:\.\d+)?[ \t]*)+)", t):
+            tps.extend(float(x) for x in m.group(2).split())
     entry, rng = None, None
     # Entry range: "2350-2352" ya "2350/2352" (buy/sell ke baad ya ENTRY ke baad)
     m = re.search(r"\b(BUY|SELL|LONG|SHORT|ENTRY|ZONE|@)\b[^\n]*?" + NUM + r"\s*[-/~]\s*" + NUM, t) \
@@ -136,4 +161,39 @@ def parse(text: str, extra_aliases: Optional[dict] = None):
             entry = float(m.group(1))
 
     return Signal(symbol=symbol, side=side, order_kind=kind, entry=entry,
-                  entry_range=rng, sl=sl, tps=tps)
+                  entry_range=rng, sl=sl, tps=tps, sl_pips=sl_pips, tp_pips=tp_pips, tp_open=tp_open)
+
+
+DEFAULT_PIP = {"XAUUSD": 0.1, "XAGUSD": 0.01, "US30": 1.0, "NAS100": 1.0, "SPX500": 1.0,
+               "BTCUSD": 1.0, "USOIL": 0.01}
+
+
+def pip_size(symbol, overrides=None):
+    if overrides and symbol in overrides:
+        return float(overrides[symbol])
+    if symbol in DEFAULT_PIP:
+        return DEFAULT_PIP[symbol]
+    return 0.01 if symbol.endswith("JPY") else 0.0001
+
+
+def resolve(sig, pip_overrides=None, zone_entry="middle"):
+    """Pips wale SL/TP ko asal price mein badlo, aur zone mein entry price chuno.
+    zone_entry: near = zone ki pehli edge (BUY: upar wali, SELL: neeche wali), middle, far."""
+    if sig.entry_range:
+        lo, hi = sig.entry_range
+        buy = sig.side == "BUY"
+        if zone_entry == "near":
+            sig.entry = hi if buy else lo
+        elif zone_entry == "far":
+            sig.entry = lo if buy else hi
+        else:
+            sig.entry = round((lo + hi) / 2, 5)
+    pip = pip_size(sig.symbol, pip_overrides)
+    sgn = 1 if sig.side == "BUY" else -1
+    if sig.sl is None and sig.sl_pips and sig.entry:
+        # "OUT ZONE OF 100 PIPS": zone ki door wali edge se 100 pips aage
+        base = (sig.entry_range[0] if sgn > 0 else sig.entry_range[1]) if sig.entry_range else sig.entry
+        sig.sl = round(base - sgn * sig.sl_pips * pip, 5)
+    if sig.tp_pips and sig.entry:
+        sig.tps = sig.tps + [round(sig.entry + sgn * p * pip, 5) for p in sig.tp_pips]
+    return sig

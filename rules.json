@@ -1,15 +1,21 @@
 {
-  "version": "1",
+  "version": "2",
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
   "skip_keywords": [],
   "required_keywords": [],
-  "symbol_aliases": {"GOLD": "XAUUSD"},
+  "symbol_aliases": {
+    "GOLD": "XAUUSD"
+  },
   "lot_per_symbol": {},
   "max_signals_per_day": 0,
   "require_sl": true,
   "min_tps": 0,
   "only_market_orders": false,
-  "trading_hours_utc": []
+  "trading_hours_utc": [],
+  "pip_size": {
+    "XAUUSD": 0.1
+  },
+  "zone_entry": "middle"
 }
