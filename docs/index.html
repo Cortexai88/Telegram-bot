@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ur">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>FxSignalBot Live</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* Yeh page khud koi data nahi rakhta. Data aapke PRIVATE repo (fx-bot-logs) se,
+   aapke apne read-only token se, sirf aapke phone ke browser mein aata hai. */
+:root{--bg:#0d1117;--card:#161b22;--card2:#1c2230;--line:#262d3a;--ink:#e6edf3;--mute:#8b949e;
+--green:#3fb950;--red:#f85149;--amber:#d29922;--blue:#58a6ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Manrope,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1100px;margin:0 auto;padding:16px max(4vw,14px) 40px}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+h1{font-size:24px;margin:0;line-height:1.1}
+.sub{color:var(--mute);font-size:13px}
+.pill{padding:4px 12px;border-radius:99px;font-weight:800;font-size:12px}
+.grow{flex:1}
+button{font:inherit;font-weight:700;min-height:40px;padding:0 16px;border-radius:10px;border:1px solid var(--line);
+background:var(--card2);color:var(--ink);cursor:pointer}
+button.pri{background:#2ea043;border-color:#2ea043}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.k{color:var(--mute);font-size:12px;font-weight:700}
+.v{font-size:19px;font-weight:800;margin-top:4px;display:flex;align-items:center;gap:8px}
+.v i{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none}
+.d{color:var(--mute);font-size:12px;margin-top:2px;overflow-wrap:anywhere}
+h2{font-size:17px;margin:22px 0 8px;display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+h2 small{color:var(--mute);font-weight:600;font-size:13px}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{color:var(--mute);font-size:12px;text-align:left;background:var(--card2);padding:9px 10px}
+td{padding:9px 10px;border-top:1px solid var(--line);white-space:nowrap}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+.empty{color:var(--mute);padding:22px;text-align:center}
+pre{margin:0;padding:12px;font:12px/1.5 Consolas,monospace;max-height:420px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.w{color:var(--amber)}.e{color:var(--red)}.ok{color:var(--green)}
+.login{max-width:440px;margin:8vh auto;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px}
+.login input{width:100%;font:16px Manrope,sans-serif;padding:12px;border-radius:10px;border:1px solid var(--line);
+background:var(--bg);color:var(--ink);margin:6px 0 12px}
+.err{color:var(--red);font-size:13px;min-height:18px}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding:8px 10px;border-top:1px solid var(--line)}
+.stack td{border:0;padding:2px 0 2px 6.5em;white-space:normal;text-align:left!important}
+.stack td::before{content:attr(data-l);float:left;width:6em;margin-left:-6.5em;color:var(--mute);font-size:12px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="login" class="login" hidden>
+    <h1>FxSignalBot Live</h1>
+    <p class="sub">Pehli dafa: apna <b>read-only</b> GitHub token daalein (sirf <code>fx-bot-logs</code> par Contents: Read-only). Yeh sirf isi phone mein save hoga.</p>
+    <label class="k" for="repo">Repo</label>
+    <input id="repo" value="Cortexai88/fx-bot-logs" autocomplete="off">
+    <label class="k" for="tok">Token</label>
+    <input id="tok" type="password" placeholder="github_pat_..." autocomplete="off">
+    <div class="err" id="lerr"></div>
+    <button class="pri" id="save">Dekhein</button>
+  </div>
+
+  <div id="app" hidden>
+    <header>
+      <div><h1>FxSignalBot</h1><div class="sub" id="upd">...</div></div>
+      <span class="pill" id="mode"></span>
+      <span class="grow"></span>
+      <button id="refresh">Refresh</button>
+      <button id="logout">Logout</button>
+    </header>
+    <div class="cards" id="cards"></div>
+    <h2>Signals &amp; trades (aaj) <small id="stats"></small></h2>
+    <div class="box"><table class="stack"><thead><tr><th>Signal</th><th>Time</th><th>Symbol</th><th>Side</th><th>Lot</th><th>Price</th><th>SL</th><th>TP</th><th>Status</th></tr></thead><tbody id="rows"></tbody></table></div>
+    <h2>Waiting (150 pips rule) <small id="wn"></small></h2>
+    <div class="box"><table class="stack"><thead><tr><th>Signal</th><th>Symbol</th><th>Side</th><th>Entry</th><th>SL</th><th>TP</th><th>Kab aaya</th></tr></thead><tbody id="wait"></tbody></table></div>
+    <h2>Activity log <small>aakhri 150 lines</small></h2>
+    <div class="box"><pre id="log"></pre></div>
+    <p class="sub">Har 30 second baad khud refresh hota hai. App har minute data bhejti hai.</p>
+  </div>
+</div>
+<script>
+{
+const $ = id => document.getElementById(id);
+const esc = v => String(v ?? '-').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const store = { get(k){ try { return localStorage.getItem(k) || '' } catch(e){ return '' } },
+                set(k,v){ try { v ? localStorage.setItem(k,v) : localStorage.removeItem(k) } catch(e){} } };
+let timer = null;
+
+async function gh(path){
+  const r = await fetch(`https://api.github.com/repos/${store.get('fx_repo')}/contents/${path}`, {
+    headers: { Authorization: 'Bearer ' + store.get('fx_tok'), Accept: 'application/vnd.github.raw' }, cache: 'no-store' });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(r.status === 401 ? 'Token ghalat ya expire' : r.status === 403 ? 'Token ko is repo ki permission nahi' : 'GitHub ' + r.status);
+  return r.text();
+}
+function card(k, v, color, d){ return `<div class="card"><div class="k">${esc(k)}</div><div class="v">${color?`<i style="background:${color}"></i>`:''}${esc(v)}</div><div class="d">${esc(d||'')}</div></div>`; }
+function ago(s){
+  const t = Date.parse(String(s||'').replace(' ','T') + 'Z'); if (!t) return '';
+  const m = Math.round((Date.now() - t) / 60000);
+  return m < 1 ? 'abhi' : m < 60 ? m + ' min pehle' : Math.round(m/60) + ' ghante pehle';
+}
+function stColor(s){ s = String(s); return s==='DRY RUN'?'var(--amber)':(s==='OPEN'||s==='PENDING')?'var(--blue)':s==='FAIL'?'var(--red)':s.startsWith('WAITING')?'var(--mute)':s.includes('+')?'var(--green)':s.startsWith('CLOSED')?'var(--red)':'var(--ink)'; }
+
+async function load(){
+  let st;
+  try { st = await gh('status.json'); }
+  catch(e){ $('upd').textContent = 'Masla: ' + e.message; if (/Token/.test(e.message)) showLogin(e.message); return; }
+  if (!st){ $('upd').textContent = 'Abhi tak app se data nahi aaya (status.json nahi mili).'; return; }
+  const s = JSON.parse(st);
+  const old = (Date.now() - Date.parse(String(s.updated_utc).replace(' ','T')+'Z')) > 15*60000;
+  $('upd').textContent = `Update: ${s.updated} (${ago(s.updated_utc)}) · v${s.version}` + (old ? ' · App shayad band hai!' : '');
+  $('upd').className = 'sub' + (old ? ' e' : '');
+  const m = $('mode'); m.textContent = s.dry_run ? 'DRY RUN' : '● LIVE';
+  m.style.background = s.dry_run ? 'var(--amber)' : 'var(--red)'; m.style.color = s.dry_run ? '#111' : '#fff';
+  const tgOk = s.telegram === 'Connected', mtOk = !/not connected/.test(s.mt5);
+  $('cards').innerHTML = card('Telegram', tgOk?'Connected':s.telegram, tgOk?'var(--green)':'var(--amber)', 'Signals sun raha hai')
+    + card('MetaTrader 5', mtOk?'Connected':'Band', mtOk?'var(--green)':'var(--red)', s.mt5)
+    + card('Channels', String(s.channels||'-').split(',').length + ' channel', 'var(--blue)', s.channels)
+    + card('Lot / rules', (s.lot||'-') + ' lot', null, 'rules v' + (s.rules_version||'-'));
+  const rows = (s.today||[]).slice().reverse();
+  let pnl = 0, open = 0;
+  for (const r of rows){ if (r.status==='OPEN') open++; const x = String(r.status).match(/^CLOSED\s+([-+]?[\d.]+)/); if (x) pnl += +x[1]; }
+  $('stats').textContent = `${rows.length} trades · ${open} open · P/L ${pnl>=0?'+':''}${pnl.toFixed(2)}`;
+  $('rows').innerHTML = rows.length ? rows.map(r => `<tr><td data-l="Signal" style="color:var(--blue);font-weight:800">${esc(r.label)}</td><td data-l="Time">${esc(r.time)}</td><td data-l="Symbol">${esc(r.symbol)}</td><td data-l="Side" style="font-weight:800;color:${r.side==='BUY'?'var(--green)':'var(--red)'}">${esc(r.side)}</td><td data-l="Lot" class="n">${esc(r.lot)}</td><td data-l="Price" class="n">${esc(r.price)}</td><td data-l="SL" class="n" style="color:var(--red)">${esc(r.sl)}</td><td data-l="TP" class="n" style="color:var(--green)">${esc(r.tp)}</td><td data-l="Status" style="font-weight:800;color:${stColor(r.status)}">${esc(r.status)}</td></tr>`).join('')
+    : '<tr><td colspan="9" class="empty">Aaj abhi koi trade nahi.</td></tr>';
+  const w = s.waiting || [];
+  $('wn').textContent = w.length + ' signal';
+  $('wait').innerHTML = w.length ? w.map(x => { const g = x.sig || {}; return `<tr><td data-l="Signal" style="color:var(--blue);font-weight:800">${esc(x.label)}</td><td data-l="Symbol">${esc(x.symbol)}</td><td data-l="Side">${esc(g.side)}</td><td data-l="Entry" class="n">${esc(g.entry)}</td><td data-l="SL" class="n">${esc(g.sl)}</td><td data-l="TP" class="n">${esc((g.tps||[])[0])}</td><td data-l="Kab aaya">${esc(x.created)}</td></tr>`; }).join('')
+    : '<tr><td colspan="7" class="empty">Koi signal wait mein nahi.</td></tr>';
+  try {
+    const lg = await gh(`logs/${String(s.updated).slice(0,10)}.log`) || '';
+    const lines = lg.trim().split('\n').slice(-150).reverse();
+    $('log').innerHTML = lines.map(l => { const c = / (ERROR|CRITICAL) /.test(l)?'e':/ WARNING /.test(l)?'w':/(SIGNAL|Order OK|Connected|chal raha|sync ON)/.test(l)?'ok':''; return `<span class="${c}">${esc(l.replace(/^\d{4}-\d\d-\d\d /,''))}</span>`; }).join('\n') || 'Log khaali.';
+  } catch(e){ $('log').textContent = 'Log nahi mila: ' + e.message; }
+}
+function showLogin(msg){
+  clearInterval(timer); $('app').hidden = true; $('login').hidden = false;
+  $('repo').value = store.get('fx_repo') || 'Cortexai88/fx-bot-logs'; $('lerr').textContent = msg || '';
+}
+function showApp(){ $('login').hidden = true; $('app').hidden = false; load(); clearInterval(timer); timer = setInterval(load, 30000); }
+$('save').addEventListener('click', () => {
+  const r = $('repo').value.trim().replace(/^https?:\/\/github\.com\//,'').replace(/\.git$/,''), t = $('tok').value.trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(r)) { $('lerr').textContent = 'Repo aisa likhein: Cortexai88/fx-bot-logs'; return; }
+  if (!t) { $('lerr').textContent = 'Token daalein.'; return; }
+  store.set('fx_repo', r); store.set('fx_tok', t); $('tok').value = ''; showApp();
+});
+$('refresh').addEventListener('click', load);
+$('logout').addEventListener('click', () => { store.set('fx_tok', ''); showLogin('Logout ho gaya.'); });
+store.get('fx_tok') ? showApp() : showLogin('');
+}
+</script>
+</body>
+</html>

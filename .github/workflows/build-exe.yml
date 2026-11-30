@@ -10,6 +10,7 @@ on:
     paths-ignore:
       - "rules.json"
       - "README_URDU.md"
+      - "docs/**"
   workflow_dispatch:
 
 permissions:
