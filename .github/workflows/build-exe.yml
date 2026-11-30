@@ -47,6 +47,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Packages check
+        if: steps.ver.outputs.exists == 'false'
+        run: python -c "import MetaTrader5, numpy; print('MetaTrader5', MetaTrader5.__version__, 'numpy', numpy.__version__)"
+
       - name: Parser test
         if: steps.ver.outputs.exists == 'false'
         run: python test_parser.py
@@ -56,8 +60,17 @@ jobs:
         run: >
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name FxSignalBot
           --add-data ".env.example;." --collect-data customtkinter
+          --collect-all MetaTrader5 --hidden-import MetaTrader5 --hidden-import numpy
           --exclude-module unittest --exclude-module pydoc
           gui.py
+
+      - name: EXE self-test (MT5, numpy, telethon andar hain?)
+        if: steps.ver.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist\FxSignalBot.exe -ArgumentList "--selftest" -Wait -PassThru
+          Get-Content dist\selftest.txt
+          if ($p.ExitCode -ne 0) { throw "EXE self-test fail" }
 
       - name: Release
         if: steps.ver.outputs.exists == 'false'

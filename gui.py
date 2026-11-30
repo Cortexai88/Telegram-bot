@@ -10,6 +10,19 @@ import subprocess
 import sys
 import threading
 
+if "--selftest" in sys.argv:
+    # CI check: exe ke andar zaroori packages hain ya nahi. Natija selftest.txt mein.
+    _out = []
+    for _m in ("MetaTrader5", "numpy", "telethon", "customtkinter", "dotenv"):
+        try:
+            __import__(_m)
+            _out.append(f"OK {_m}")
+        except Exception as _e:
+            _out.append(f"FAIL {_m}: {type(_e).__name__}: {_e}")
+    _dir = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
+    open(os.path.join(_dir, "selftest.txt"), "w").write("\n".join(_out))
+    sys.exit(1 if any(x.startswith("FAIL") for x in _out) else 0)
+
 import customtkinter as ctk
 
 import bot  # noqa: F401  (.env helpers, config, base folder)

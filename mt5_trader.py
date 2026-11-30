@@ -6,10 +6,12 @@ import time
 
 log = logging.getLogger("trader")
 
+MT5_IMPORT_ERROR = ""
 try:
     import MetaTrader5 as mt5
-except ImportError:          # Linux/Mac par sirf DRY_RUN chalega
+except Exception as _e:      # Linux/Mac par sirf DRY_RUN chalega
     mt5 = None
+    MT5_IMPORT_ERROR = f"{type(_e).__name__}: {_e}"
 
 STATE_FILE = "trades_state.json"
 
@@ -24,7 +26,8 @@ class Trader:
         self.account_text = "DRY RUN (MT5 nahi)"
         if mt5 is None:
             if not self.dry:
-                raise SystemExit("MetaTrader5 package nahi mila. Windows par `pip install MetaTrader5` karein.")
+                raise SystemExit("MetaTrader5 package load nahi hua ("
+                                 + (MT5_IMPORT_ERROR or "nahi mila") + "). Is error ka screenshot bhejein.")
             return
         kw = {}
         if cfg["MT5_PATH"]:
