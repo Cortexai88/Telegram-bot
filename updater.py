@@ -73,21 +73,45 @@ def download_and_restart(url, progress=None):
     if os.path.getsize(new) < 1_000_000:
         os.remove(new)
         raise RuntimeError("Download adhoori hai, baad mein dobara try karein.")
+    swap_and_restart(new)
+    os._exit(0)
+
+
+def swap_and_restart(new, args=""):
+    """Chhoti .bat: app band hone ka intezar, phir exe.new -> exe, phir app dobara kholo."""
+    exe = sys.executable
     bat = os.path.join(tempfile.gettempdir(), "fxsignalbot_update.bat")
+    ulog = os.path.join(os.path.dirname(exe), "update.log")
+    # Note: bina console ke "timeout" kaam nahi karta, is liye wait ke liye ping.
     with open(bat, "w") as b:
         b.write(f'''@echo off
-timeout /t 3 /nobreak >nul
-:retry
-move /y "{new}" "{exe}" >nul 2>nul
-if errorlevel 1 (timeout /t 2 /nobreak >nul & goto retry)
 set PYINSTALLER_RESET_ENVIRONMENT=1
-start "" "{exe}"
+echo %date% %time% update shuru > "{ulog}"
+set n=0
+:retry
+ping -n 3 127.0.0.1 >nul
+move /y "{new}" "{exe}" >> "{ulog}" 2>&1
+if not errorlevel 1 goto ok
+set /a n+=1
+echo try %n% fail >> "{ulog}"
+if %n% lss 60 goto retry
+echo update FAIL >> "{ulog}"
+goto run
+:ok
+echo update OK >> "{ulog}"
+:run
+start "" "{exe}" {args}
 del "%~f0"
 ''')
     # Purani exe ke PyInstaller env vars nayi exe tak na jayen, warna woh purana (delete ho chuka)
-    # temp folder dhoondti hai: "Failed to load Python DLL ... _MEIxxxx\python311.dll".
+    # temp folder dhoondti hai: "Failed to load Python DLL ... _MEIxxxx\\python311.dll".
     clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI", "_MEI"))}
     clean["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000, env=clean)  # CREATE_NO_WINDOW
+    # PyInstaller app ke band hote hi uske "job" ke saare child process bhi band ho jate hain.
+    # BREAKAWAY_FROM_JOB + DETACHED: .bat app band hone ke baad bhi chalti rahe aur exe badal sake.
+    flags = 0x01000000 | 0x00000008 | 0x00000200   # BREAKAWAY_FROM_JOB | DETACHED | NEW_PROCESS_GROUP
+    try:
+        subprocess.Popen(["cmd", "/c", bat], creationflags=flags, env=clean, close_fds=True)
+    except OSError:   # job breakaway allowed na ho
+        subprocess.Popen(["cmd", "/c", bat], creationflags=0x00000008 | 0x00000200, env=clean, close_fds=True)
     log.info("Update download ho gaya, app dobara khul rahi hai...")
-    os._exit(0)

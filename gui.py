@@ -10,6 +10,15 @@ import subprocess
 import sys
 import threading
 
+if "--swaptest" in sys.argv:
+    # CI check: update wali exe-badli sach mein hoti hai ya nahi
+    import shutil
+    from updater import swap_and_restart
+    _new = sys.executable + ".new"
+    shutil.copy(sys.executable, _new)
+    swap_and_restart(_new, "--selftest")
+    os._exit(0)
+
 if "--selftest" in sys.argv:
     # CI check: exe ke andar zaroori packages hain ya nahi. Natija selftest.txt mein.
     _out = []

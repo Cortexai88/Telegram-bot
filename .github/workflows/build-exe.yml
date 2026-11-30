@@ -73,6 +73,20 @@ jobs:
           Get-Content dist\selftest.txt
           if ($p.ExitCode -ne 0) { throw "EXE self-test fail" }
 
+      - name: EXE update-swap test (Update button wali exe-badli)
+        if: steps.ver.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force swap | Out-Null
+          Copy-Item dist\FxSignalBot.exe swap\FxSignalBot.exe
+          Start-Process -FilePath swap\FxSignalBot.exe -ArgumentList "--swaptest" -Wait
+          for ($i = 0; $i -lt 60 -and -not (Test-Path swap\selftest.txt); $i++) { Start-Sleep 2 }
+          Get-Content swap\update.log -ErrorAction SilentlyContinue
+          Get-Content swap\selftest.txt -ErrorAction SilentlyContinue
+          if (Test-Path swap\FxSignalBot.exe.new) { throw "exe.new abhi bhi pari hai: swap nahi hua" }
+          if (-not (Select-String -Path swap\update.log -Pattern "update OK" -Quiet)) { throw "update.log mein OK nahi" }
+          if (-not (Test-Path swap\selftest.txt)) { throw "nayi exe dobara nahi khuli" }
+
       - name: Release
         if: steps.ver.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
