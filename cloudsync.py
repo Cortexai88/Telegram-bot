@@ -35,6 +35,7 @@ class CloudSync:
         self.hashes = {}
         self.shas = {}
         self.pushed = {}
+        self.history = {}           # channel naam -> pichle messages ka text (gui bharta hai)
         self.status = "Off"
         self.last_ok = 0.0
         self._warned = False
@@ -48,6 +49,9 @@ class CloudSync:
         if repo.startswith("https://github.com/"):
             repo = repo[len("https://github.com/"):]
         return (repo, tok) if repo.count("/") == 1 and tok else (None, None)
+
+    def enabled(self):
+        return self._cfg()[0] is not None
 
     def _loop(self):
         time.sleep(20)
@@ -139,3 +143,6 @@ class CloudSync:
         key = json.dumps({k: v for k, v in st.items() if not k.startswith("updated")}, default=str)
         self._put(repo, tok, "status.json", json.dumps(st, indent=1, default=str, ensure_ascii=False), key)
         self._put(repo, tok, f"logs/{dt.date.today().isoformat()}.log", self._log_today())
+        for name, text in list(self.history.items()):
+            safe = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_") or "channel"
+            self._put(repo, tok, f"history/{safe}.txt", text)

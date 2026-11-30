@@ -63,6 +63,7 @@ MONO = "Consolas"
 
 ctk.set_appearance_mode("dark")
 RETRY_SECONDS = 30
+HISTORY_LIMIT = 500
 
 
 class QueueLog(logging.Handler):
@@ -272,6 +273,25 @@ class BotEngine:
                 except Exception:
                     log.exception("Trade-miss / breakeven check mein error")
         self.loop.create_task(watch_missed())
+
+        async def export_history():
+            """Channels ke pichle messages (sirf parhna) cloud sync ke liye. Har 30 minute."""
+            while True:
+                on = self.app.sync.enabled()
+                if on:
+                    for c, nm in zip(chats, names):
+                        try:
+                            out = []
+                            async for m in self.client.iter_messages(c, limit=HISTORY_LIMIT):
+                                if not (m.raw_text or "").strip():
+                                    continue
+                                rep = f" (reply to #{m.reply_to_msg_id})" if m.reply_to_msg_id else ""
+                                out.append(f"=== #{m.id}  {m.date:%Y-%m-%d %H:%M} UTC{rep}\n{m.raw_text.strip()}\n")
+                            self.app.sync.history[nm] = "\n".join(reversed(out))
+                        except Exception as ex:
+                            log.warning("History nahi mili (%s): %s", nm, ex)
+                await asyncio.sleep(1800 if on else 60)
+        self.loop.create_task(export_history())
 
         self.tg_status = "Connected"
         log.info("Bot chal raha hai. Channel: %s | DRY_RUN=%s", self.channel_names, cfg["DRY_RUN"])
