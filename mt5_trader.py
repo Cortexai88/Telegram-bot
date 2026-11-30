@@ -179,7 +179,9 @@ class Trader:
                 "price": price, "sl": sig.sl, "tp": tp,
                 "status": ("DRY RUN" if self.dry else "OPEN") if t else "FAIL"})
         if tickets:
-            self.state[str(msg_id)] = {"symbol": sym, "entry": price, "tickets": tickets}
+            first_tp = next((x for x in tps if x), None)
+            self.state[str(msg_id)] = {"symbol": sym, "entry": price, "tickets": tickets, "side": sig.side,
+                                       "tp1": first_tp, "pending": kind != "MARKET"}
             self._save()
 
     def _filling(self, sym):
@@ -242,6 +244,38 @@ class Trader:
             "price": tick.bid if buy else tick.ask, "deviation": self.cfg["SLIPPAGE_POINTS"],
             "magic": self.cfg["MAGIC"], "comment": "tg-close", "type_filling": self._filling(p.symbol),
         })
+
+    # ---------------- trade miss ----------------
+    def check_missed(self):
+        """Pending (limit) order abhi laga nahi, lekin price TP1 tak pohanch gaya = trade miss.
+        Aise signal ke sab pending orders cancel kar do."""
+        if self.dry or not mt5 or not self.connected:
+            return
+        orders = {o.ticket: o for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]}
+        if not orders:
+            return
+        changed = False
+        for mid, info in self.state.items():
+            if not info.get("pending") or not info.get("tp1"):
+                continue
+            mine = [orders[t] for t in info["tickets"] if t in orders]
+            if not mine:
+                continue
+            tick = mt5.symbol_info_tick(info["symbol"])
+            if not tick:
+                continue
+            hit = tick.bid >= info["tp1"] if info["side"] == "BUY" else tick.ask <= info["tp1"]
+            if hit:
+                log.warning("Trade miss: %s %s entry %s laga nahi aur price TP1 %s tak chala gaya. "
+                            "%d pending order(s) cancel.", info["side"], info["symbol"], info["entry"],
+                            info["tp1"], len(mine))
+                for o in mine:
+                    self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
+                info["pending"] = False
+                info["missed"] = True
+                changed = True
+        if changed:
+            self._save()
 
     # ---------------- GUI helpers ----------------
     def today_trades(self):

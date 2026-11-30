@@ -249,6 +249,16 @@ class BotEngine:
             except Exception:
                 log.exception("Message process karte waqt error")
 
+        async def watch_missed():
+            while True:
+                await asyncio.sleep(5)
+                if self.app.rules.rules.get("cancel_if_tp1_before_entry", True):
+                    try:
+                        await asyncio.get_running_loop().run_in_executor(None, self.trader.check_missed)
+                    except Exception:
+                        log.exception("Trade-miss check mein error")
+        self.loop.create_task(watch_missed())
+
         self.tg_status = "Connected"
         log.info("Bot chal raha hai. Channel: %s | DRY_RUN=%s", self.channel_names, cfg["DRY_RUN"])
         await self.client.run_until_disconnected()

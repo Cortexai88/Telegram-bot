@@ -34,6 +34,7 @@ DEFAULT_RULES = {
     "trading_hours_utc": [],      # e.g. [7, 20] = sirf 07:00-20:00 UTC
     "pip_size": {"XAUUSD": 0.1},  # pips wale signals ke liye: gold 1 pip = 0.1
     "zone_entry": "middle",       # zone mein entry: near / middle / far
+    "cancel_if_tp1_before_entry": True,   # limit laga nahi aur price TP1 tak gaya = trade miss, cancel
 }
 
 
