@@ -48,7 +48,8 @@ class CloudSync:
 
     def _cfg(self):
         repo = (os.getenv("SYNC_REPO") or "").strip().strip("/")
-        tok = (os.getenv("SYNC_TOKEN") or "").strip()
+        tok = re.sub(r"\s+", "", (os.getenv("SYNC_TOKEN") or "")).strip("'\"")
+        tok = re.sub(r"^(Bearer|token)", "", tok, flags=re.I)
         repo = re.sub(r"^(https?://)?(www\.)?github\.com/", "", repo, flags=re.I)
         repo = re.sub(r"\.git$", "", repo).strip("/")
         if not repo and not tok:
@@ -96,9 +97,14 @@ class CloudSync:
                     self._warned = False
                 except Exception as e:
                     self.status = "Error"
-                    if not self._warned:
-                        log.warning("Cloud sync nahi hua: %s", e)
-                        self._warned = True
+                    msg = str(e)
+                    if "401" in msg:
+                        msg = "token ghalat, delete ya expire ho chuka (401). Naya token Settings mein paste karein."
+                    elif "403" in msg or "404" in msg:
+                        msg += " | Token mein fx-bot-logs repo + Contents: Read and write zaroori hai."
+                    if msg != self._last_problem:
+                        log.warning("Cloud sync nahi hua: %s", msg)
+                        self._last_problem = msg
             elif self.status != "Error":
                 self.status = "Off"
             time.sleep(INTERVAL)
