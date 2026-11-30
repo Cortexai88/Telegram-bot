@@ -12,3 +12,4 @@ FxSignalBot/
 selftest.txt
 waiting_signals.json
 signal_counters.json
+cmd_done.txt

@@ -21,7 +21,7 @@ import urllib.request
 from net import urlopen
 
 log = logging.getLogger("sync")
-INTERVAL = 60
+INTERVAL = 20
 HEARTBEAT = 600
 LOG_LINES = 3000
 # log mein galti se koi secret aa jaye to hata do
@@ -35,6 +35,7 @@ class CloudSync:
         self.hashes = {}
         self.shas = {}
         self.pushed = {}
+        self.last_cmd = {}
         self.history = {}           # channel naam -> pichle messages ka text (gui bharta hai)
         self.status = "Off"
         self.last_ok = 0.0
@@ -85,6 +86,7 @@ class CloudSync:
             repo, tok = self._cfg()
             if repo:
                 try:
+                    self.check_commands(repo, tok)
                     self.push_all(repo, tok)
                     if self.status != "ON":
                         log.info("Cloud sync ON: %s (har %s second)", repo, INTERVAL)
@@ -158,6 +160,8 @@ class CloudSync:
             "telegram": e.tg_status,
             "channels": e.channel_names,
             "mt5": (t.account_text if t and t.connected else "not connected"),
+            "running": bool(e.running),
+            "last_command": self.last_cmd,
             "rules_version": a.rules.version,
             "lot": os.getenv("FIXED_LOT"),
             "risk_percent": os.getenv("RISK_PERCENT"),
@@ -173,3 +177,76 @@ class CloudSync:
         for name, text in list(self.history.items()):
             safe = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_") or "channel"
             self._put(repo, tok, f"history/{safe}.txt", text)
+
+    # ---------- mobile se commands (commands.json) ----------
+    def check_commands(self, repo, tok):
+        """Mobile page commands.json likhta hai: {"id": "...", "cmd": "stop", "value": ...}.
+        Har id sirf ek dafa chalti hai (cmd_done.txt mein yaad)."""
+        url = f"https://api.github.com/repos/{repo}/contents/commands.json"
+        try:
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}", "User-Agent": "FxSignalBot",
+                                                       "Accept": "application/vnd.github.raw"})
+            with urlopen(req, timeout=20) as r:
+                c = json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return
+            raise
+        except ValueError:
+            return
+        cid = str(c.get("id") or "")
+        done_f = os.path.join(self.base, "cmd_done.txt")
+        done = open(done_f).read().strip() if os.path.exists(done_f) else ""
+        if not cid or cid == done:
+            return
+        open(done_f, "w").write(cid)
+        try:
+            age = time.time() - float(c.get("ts", 0)) / 1000
+        except (TypeError, ValueError):
+            age = 0
+        if age > 600:                      # 10 minute se purana command: mat chalao
+            self.last_cmd = {"id": cid, "cmd": c.get("cmd"), "result": "purana command, nahi chala"}
+            return
+        res = self.run_command(str(c.get("cmd") or ""), c.get("value"))
+        log.info("Mobile command: %s %s -> %s", c.get("cmd"), c.get("value", ""), res)
+        self.last_cmd = {"id": cid, "cmd": c.get("cmd"), "value": c.get("value"), "result": res,
+                         "time": dt.datetime.now().strftime("%H:%M:%S")}
+
+    def run_command(self, cmd, value):
+        a = self.app
+        e = a.engine
+        from bot import set_env
+        ui = lambda fn: a.root.after(0, fn)          # GUI thread par chalao
+        if cmd == "start":
+            ui(e.start)
+            return "Start ho raha hai"
+        if cmd == "stop":
+            ui(e.stop)
+            return "Band kar diya"
+        if cmd == "restart":
+            ui(e.restart)
+            return "Restart ho raha hai"
+        if cmd == "dry_run":
+            on = str(value).lower() in ("1", "true", "on", "yes")
+            set_env("DRY_RUN", "true" if on else "false")
+            if e.running:
+                ui(e.restart)
+            return "DRY RUN ON (test)" if on else "LIVE ON (asal orders)"
+        if cmd == "lot":
+            try:
+                lot = round(float(value), 2)
+            except (TypeError, ValueError):
+                return "lot number nahi hai"
+            if not 0.01 <= lot <= 5:
+                return "lot 0.01 se 5 ke beech ho"
+            set_env("FIXED_LOT", str(lot))
+            if e.running:
+                ui(e.restart)
+            return f"Lot {lot} set"
+        if cmd == "cancel_waiting":
+            t = e.trader
+            if not t:
+                return "bot band hai"
+            t.cancel_waiting(str(value))
+            return f"{value} waiting se hata diya"
+        return f"command samajh nahi aaya: {cmd}"
