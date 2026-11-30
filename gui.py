@@ -51,6 +51,7 @@ from mt5_trader import Trader
 from rules import Rules
 import updater
 from cloudsync import CloudSync
+from news import News
 from version import VERSION
 
 # ---------- Theme ----------
@@ -198,6 +199,7 @@ class BotEngine:
         self.tg_status = "MT5 se connect ho raha hai..."
         self.trader = Trader(cfg)
         self.trader.rules = self.app.rules
+        self.trader.news = self.app.news
         self.tg_status = "Telegram se connect ho raha hai..."
         self.client = TelegramClient("tg_session", int(env("TG_API_ID")), env("TG_API_HASH"))
         await self.client.start(
@@ -273,6 +275,8 @@ class BotEngine:
                 rr = self.app.rules
                 try:
                     ex = asyncio.get_running_loop().run_in_executor
+                    await ex(None, self.app.news.refresh)
+                    await ex(None, self.trader.check_news)
                     await ex(None, self.trader.check_waiting)
                     if rr.rules.get("cancel_if_tp1_before_entry", True):
                         await ex(None, self.trader.check_missed)
@@ -364,6 +368,7 @@ class App:
         logging.getLogger().addHandler(QueueLog(self.logq))
         self.engine = BotEngine(self)
         self.rules = Rules()
+        self.news = News()
         self.prev_channels = []
         self.update_info = None
         self._rows_sig = None

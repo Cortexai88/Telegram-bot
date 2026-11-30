@@ -39,6 +39,12 @@ DEFAULT_RULES = {
     "place_within_pips": 0,       # e.g. 150 = price entry se 150 pips ke andar aaye tab MT5 mein order lagao
     "miss_near_pips": 10,         # trade miss: price entry ke itne pips paas aa kar wapas TP1 tak jaye
     "single_trade_tp1": False,    # true = har signal par sirf ek trade, TP1 par, poora lot
+    "news_protect": True,         # high impact news ke waqt pending orders hatao / naye mat lagao
+    "news_minutes_before": 30,
+    "news_minutes_after": 30,
+    "news_currencies": ["USD"],
+    "news_impact": ["High"],
+    "news_open_positions": "keep", # keep / close / breakeven
     "channel_labels": {},         # channel naam ka hissa -> label, e.g. {"DOLLAR": "DFC", "E CLASS": "ECLASS"}
 }
 

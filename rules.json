@@ -1,5 +1,5 @@
 {
-  "version": "8",
+  "version": "9",
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -23,6 +23,16 @@
   "place_within_pips": 100,
   "miss_near_pips": 10,
   "single_trade_tp1": true,
+  "news_protect": true,
+  "news_minutes_before": 30,
+  "news_minutes_after": 30,
+  "news_currencies": [
+    "USD"
+  ],
+  "news_impact": [
+    "High"
+  ],
+  "news_open_positions": "close",
   "channel_labels": {
     "DOLLAR": "DFC",
     "E CLASS": "ECLASS",

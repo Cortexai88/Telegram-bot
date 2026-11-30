@@ -173,6 +173,8 @@ class CloudSync:
             "risk_percent": os.getenv("RISK_PERCENT"),
             "today": list(getattr(a, "last_rows", []) or []),
             "waiting": list(getattr(t, "waiting", []) or []) if t else [],
+            "news_now": (t.news_active() if t else None),
+            "news_next": a.news.upcoming() if getattr(a, "news", None) else [],
         }
 
     def push_all(self, repo, tok):
@@ -254,6 +256,13 @@ class CloudSync:
             if not t:
                 return "bot band hai"
             return t.test_trade()
+        if cmd == "news_pause":
+            try:
+                mins = max(0, min(600, int(float(value or 60))))
+            except (TypeError, ValueError):
+                mins = 60
+            a.news.manual_until = time.time() + mins * 60
+            return f"{mins} minute ke liye news pause ON" if mins else "news pause OFF"
         if cmd == "cancel_waiting":
             t = e.trader
             if not t:

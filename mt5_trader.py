@@ -138,6 +138,77 @@ class Trader:
         log.info("Order OK ticket=%s %s", res.order, req.get("comment"))
         return res.order
 
+    # ---------------- high impact news ----------------
+    def news_active(self):
+        n = getattr(self, "news", None)
+        if not n or not self._rule("news_protect", True):
+            return None
+        return n.active(int(self._rule("news_minutes_before", 30)), int(self._rule("news_minutes_after", 30)),
+                        tuple(self._rule("news_currencies", ["USD"])), tuple(self._rule("news_impact", ["High"])))
+
+    def check_news(self):
+        """News window: bot ke pending orders hatao aur WAITING mein wapas daalo (news ke baad dobara lagenge).
+        news_open_positions: keep / close / breakeven."""
+        title = self.news_active()
+        if not title or not (mt5 and self.connected) or self.dry:
+            return
+        orders = [o for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]]
+        for key, st in list(self.state.items()):
+            mine = [o for o in orders if o.ticket in set(st.get("tickets", []))]
+            if not mine:
+                continue
+            for o in mine:
+                self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
+            if st.get("sig"):
+                self.waiting.append({"label": st.get("label"), "msg_id": st.get("msg_id", key), "lot": st.get("lot"),
+                                     "symbol": st["symbol"], "sig": st["sig"],
+                                     "created": time.strftime("%Y-%m-%d %H:%M")})
+            st["tickets"] = [t for t in st.get("tickets", []) if t not in {o.ticket for o in mine}]
+            log.warning("%s: NEWS (%s) - pending order hata diya, news ke baad dobara lagega.", st.get("label"), title)
+        self._save()
+        self._drop_news_touched(title)
+        self._save_waiting()
+        mode = str(self._rule("news_open_positions", "keep")).lower()
+        if mode in ("close", "breakeven"):
+            for p in [p for p in (mt5.positions_get() or []) if p.magic == self.cfg["MAGIC"]]:
+                if mode == "close":
+                    log.warning("NEWS (%s): trade %s band kiya.", title, p.ticket)
+                    self._close(p, p.volume)
+                else:
+                    buy = p.type == mt5.POSITION_TYPE_BUY
+                    tick = mt5.symbol_info_tick(p.symbol)
+                    in_profit = (tick.bid > p.price_open) if buy else (tick.ask < p.price_open)
+                    if in_profit and p.sl != p.price_open:
+                        self._send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
+                                    "sl": p.price_open, "tp": p.tp, "magic": self.cfg["MAGIC"]})
+                        log.warning("NEWS (%s): trade %s ka SL breakeven par.", title, p.ticket)
+
+    def _drop_news_touched(self, title):
+        """News ke waqt market jis WAITING signal ki entry tak aa gaya, woh signal waste: hamesha ke liye hatao."""
+        if getattr(self, "_news_title", None) != title:      # nayi news window shuru
+            self._news_title, self._news_start = title, time.time()
+        mins = int((time.time() - self._news_start) / 60) + 2   # sirf news window ke M1 candles
+        keep = []
+        for w in self.waiting:
+            sig = w.get("sig") or {}
+            entry, side = sig.get("entry"), sig.get("side")
+            try:
+                bars = mt5.copy_rates_from_pos(w["symbol"], mt5.TIMEFRAME_M1, 0, mins)
+            except Exception:
+                bars = None
+            if entry is None or bars is None or len(bars) == 0:
+                keep.append(w)
+                continue
+            lo = min(float(b["low"]) for b in bars)
+            hi = max(float(b["high"]) for b in bars)
+            touched = (side == "BUY" and lo <= entry) or (side == "SELL" and hi >= entry)
+            if touched:
+                log.warning("%s: news (%s) mein market entry %s tak aa gaya. Signal waste, dobara nahi lagega.",
+                            w.get("label"), title, entry)
+            else:
+                keep.append(w)
+        self.waiting = keep
+
     def _is_duplicate(self, sym, sig):
         """Channel ne wohi signal dobara bheja (repost)? Wohi symbol + side + entry WAITING ya MT5 mein ho to True."""
         same = lambda s2, side, entry: s2 == sym and side == sig.side and entry is not None \
@@ -233,9 +304,12 @@ class Trader:
                 return
             # 150 pips wala rule: price door ho to MT5 mein order mat lagao, app mein WAITING rakho
             within = float(self._rule("place_within_pips", 0) or 0)
-            if within > 0 and not from_waiting and mt5 and self.connected:
+            news_now = self.news_active()
+            if (within > 0 or news_now) and not from_waiting and mt5 and self.connected:
                 dist = abs(market - sig.entry) / self._pip(sym)
-                if dist > within:
+                if dist > within or news_now:
+                    if news_now:
+                        log.info("%s: news ka waqt hai (%s), order baad mein lagega.", label, news_now)
                     import dataclasses
                     self.waiting.append({"label": label, "msg_id": msg_id, "lot": lot, "symbol": sym,
                                          "sig": dataclasses.asdict(sig), "created": time.strftime("%Y-%m-%d %H:%M")})
@@ -291,7 +365,8 @@ class Trader:
             first_tp = next((x for x in tps if x), None)
             self.state[str(msg_id)] = {"symbol": sym, "entry": price, "tickets": tickets, "side": sig.side,
                                        "tp1": first_tp, "pending": kind != "MARKET", "label": label,
-                                       "near_seen": False}
+                                       "near_seen": False, "lot": lot, "msg_id": msg_id,
+                                       "sig": __import__("dataclasses").asdict(sig)}
             self._save()
 
     def _filling(self, sym):
@@ -366,6 +441,8 @@ class Trader:
         if not self.waiting or not mt5 or not self.connected:
             return
         from signal_parser import Signal
+        if self.news_active():
+            return
         within = float(self._rule("place_within_pips", 0) or 0)
         keep = []
         for w in self.waiting:
