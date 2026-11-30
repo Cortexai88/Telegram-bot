@@ -1,5 +1,5 @@
 {
-  "version": "2",
+  "version": "3",
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -17,5 +17,5 @@
   "pip_size": {
     "XAUUSD": 0.1
   },
-  "zone_entry": "middle"
+  "zone_entry": "near"
 }
