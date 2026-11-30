@@ -13,3 +13,4 @@ selftest.txt
 waiting_signals.json
 signal_counters.json
 cmd_done.txt
+signals_register.json

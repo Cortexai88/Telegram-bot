@@ -16,6 +16,7 @@ except Exception as _e:      # Linux/Mac par sirf DRY_RUN chalega
 STATE_FILE = "trades_state.json"
 WAIT_FILE = "waiting_signals.json"
 COUNT_FILE = "signal_counters.json"
+REG_FILE = "signals_register.json"       # har signal ka record (WAITING / PENDING / OPEN / CANCELLED ...)
 
 
 class Trader:
@@ -25,6 +26,10 @@ class Trader:
         self.state = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}
         self.session_log = []      # is session ke trades (DRY RUN mein bhi), GUI ke liye
         self.waiting = json.load(open(WAIT_FILE)) if os.path.exists(WAIT_FILE) else []
+        try:
+            self.register = json.load(open(REG_FILE)) if os.path.exists(REG_FILE) else {}
+        except ValueError:
+            self.register = {}
         self.counters = json.load(open(COUNT_FILE)) if os.path.exists(COUNT_FILE) else {}
         self.rules = None          # GUI rules object (pip size, 150 pips wala rule)
         self.connected = False
@@ -165,6 +170,7 @@ class Trader:
                                      "created": time.strftime("%Y-%m-%d %H:%M")})
             st["tickets"] = [t for t in st.get("tickets", []) if t not in {o.ticket for o in mine}]
             log.warning("%s: NEWS (%s) - pending order hata diya, news ke baad dobara lagega.", st.get("label"), title)
+            self._reg(st.get("label"), "WAITING", note="news: order hataya")
         self._save()
         self._drop_news_touched(title)
         self._save_waiting()
@@ -205,9 +211,28 @@ class Trader:
             if touched:
                 log.warning("%s: news (%s) mein market entry %s tak aa gaya. Signal waste, dobara nahi lagega.",
                             w.get("label"), title, entry)
+                self._reg(w.get("label"), "NEWS WASTE", note=title)
             else:
                 keep.append(w)
         self.waiting = keep
+
+    def _reg(self, label, status, sig=None, sym=None, note=""):
+        """Signal register: har signal aur uska aakhri haal save karo (app aur cloud dono mein dikhta hai)."""
+        if not label:
+            return
+        r = self.register.get(label) or {"label": label, "created": time.strftime("%Y-%m-%d %H:%M")}
+        if sig is not None:
+            r.update({"symbol": sym or sig.symbol, "side": sig.side, "entry": sig.entry, "sl": sig.sl,
+                      "tp": (sig.tps or [None])[0], "zone": list(sig.entry_range) if sig.entry_range else None})
+        r["status"] = status
+        if note:
+            r["note"] = note
+        r["updated"] = time.strftime("%Y-%m-%d %H:%M")
+        self.register[label] = r
+        try:
+            json.dump(self.register, open(REG_FILE, "w"), indent=1)
+        except OSError:
+            pass
 
     def _is_duplicate(self, sym, sig):
         """Channel ne wohi signal dobara bheja (repost)? Wohi symbol + side + entry WAITING ya MT5 mein ho to True."""
@@ -257,10 +282,12 @@ class Trader:
             return
         if self.cfg["REQUIRE_SL"] and sig.sl is None:
             log.warning("SL nahi diya gaya, signal skip: %s", sig)
+            self._reg(label, "SKIP", sig, sym, "SL nahi tha")
             return
         if not from_waiting and sig.entry and self._is_duplicate(sym, sig):
             log.warning("%s: yeh signal (%s %s @ %s) pehle se WAITING/laga hua hai. Dobara nahi lagaya.",
                         label, sig.side, sym, sig.entry)
+            self._reg(label, "DUPLICATE", sig, sym, "pehle se laga/waiting")
             return
         n = max(1, self.cfg["MAX_TPS"])
         if self._rule("single_trade_tp1", False):  # sirf ek trade, TP1 par, poora lot
@@ -301,6 +328,7 @@ class Trader:
             # Price pehle hi SL ke paar hai: signal bekaar
             if mt5 and self.connected and sig.sl and ((buy and market <= sig.sl) or (not buy and market >= sig.sl)):
                 log.warning("%s: price %.5f SL %.5f ke paar ja chuka hai, signal skip.", label, market, sig.sl)
+                self._reg(label, "SKIP", sig, sym, "price SL ke paar")
                 return
             # 150 pips wala rule: price door ho to MT5 mein order mat lagao, app mein WAITING rakho
             within = float(self._rule("place_within_pips", 0) or 0)
@@ -314,6 +342,7 @@ class Trader:
                     self.waiting.append({"label": label, "msg_id": msg_id, "lot": lot, "symbol": sym,
                                          "sig": dataclasses.asdict(sig), "created": time.strftime("%Y-%m-%d %H:%M")})
                     self._save_waiting()
+                    self._reg(label, "WAITING", sig, sym, "news" if news_now else f"{dist:.0f} pips door")
                     log.info("%s WAITING: %s %s entry %s, price abhi %.0f pips door. %s pips paas aane par order lagega.",
                              label, sig.side, sym, sig.entry, dist, int(within))
                     return
@@ -361,6 +390,10 @@ class Trader:
                 "label": label, "time": time.strftime("%H:%M:%S"), "symbol": sym, "side": sig.side, "lot": lot,
                 "price": price, "sl": sig.sl, "tp": tp,
                 "status": ("DRY RUN" if self.dry else "OPEN") if t else "FAIL"})
+        if tickets:
+            self._reg(label, "PENDING" if kind != "MARKET" else "OPEN", sig, sym)
+        elif not self.dry:
+            self._reg(label, "FAIL", sig, sym, "MT5 ne order nahi liya")
         if tickets:
             first_tp = next((x for x in tps if x), None)
             self.state[str(msg_id)] = {"symbol": sym, "entry": price, "tickets": tickets, "side": sig.side,
@@ -469,6 +502,7 @@ class Trader:
         self.waiting = [w for w in self.waiting if w["label"] != label]
         self._save_waiting()
         log.info("%s WAITING se hata diya.", label)
+        self._reg(label, "CANCELLED", note="haath se cancel")
 
     # ---------------- trade miss ----------------
     def check_missed(self):
@@ -505,6 +539,7 @@ class Trader:
                     self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
                 info["pending"] = False
                 info["missed"] = True
+                self._reg(info.get("label"), "MISSED", note="entry nahi lagi, price TP1 tak gaya")
                 changed = True
         if changed:
             self._save()
@@ -566,6 +601,16 @@ class Trader:
             rows += [r for r in self.session_log if r["status"] in ("DRY RUN", "FAIL")]
         else:
             rows = list(self.session_log)
+        shown = {r.get("label") for r in rows} | {w.get("label") for w in self.waiting}
+        today = time.strftime("%Y-%m-%d")
+        for lb, r in self.register.items():
+            if lb in shown or r.get("status") in ("WAITING", "PENDING", "OPEN"):
+                continue
+            if not str(r.get("updated", "")).startswith(today):
+                continue
+            rows.append({"label": lb, "time": str(r.get("updated", ""))[-5:], "symbol": r.get("symbol", "-"),
+                         "side": r.get("side", "-"), "lot": "-", "price": r.get("entry"), "sl": r.get("sl"),
+                         "tp": r.get("tp"), "status": r.get("status", "")})
         for w in self.waiting:
             sg = w["sig"]
             dist = ""

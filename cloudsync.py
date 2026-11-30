@@ -182,6 +182,10 @@ class CloudSync:
         key = json.dumps({k: v for k, v in st.items() if not k.startswith("updated")}, default=str)
         self._put(repo, tok, "status.json", json.dumps(st, indent=1, default=str, ensure_ascii=False), key)
         self._put(repo, tok, f"logs/{dt.date.today().isoformat()}.log", self._log_today())
+        t = self.app.engine.trader
+        if t and getattr(t, "register", None):
+            self._put(repo, tok, "signals_register.json",
+                      json.dumps(t.register, indent=1, default=str, ensure_ascii=False))
         for name, text in list(self.history.items()):
             safe = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_") or "channel"
             self._put(repo, tok, f"history/{safe}.txt", text)
