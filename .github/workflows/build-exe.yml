@@ -51,7 +51,7 @@ jobs:
           # Antivirus false positive kam karne ke liye: PyInstaller ka bootloader khud compile karo
           # (prebuilt bootloader ko Defender/Chrome aksar "virus" keh dete hain).
           $env:PYINSTALLER_COMPILE_BOOTLOADER = "1"
-          pip install --no-binary pyinstaller pyinstaller==6.11.1
+          pip install --no-binary pyinstaller pyinstaller
 
       - name: Packages check
         if: steps.ver.outputs.exists == 'false'
