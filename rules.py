@@ -38,6 +38,7 @@ DEFAULT_RULES = {
     "breakeven_after_pips": 0,    # e.g. 70 = trade 70 pips profit mein ho to SL entry par
     "place_within_pips": 0,       # e.g. 150 = price entry se 150 pips ke andar aaye tab MT5 mein order lagao
     "miss_near_pips": 10,         # trade miss: price entry ke itne pips paas aa kar wapas TP1 tak jaye
+    "single_trade_tp1": False,    # true = har signal par sirf ek trade, TP1 par, poora lot
     "channel_labels": {},         # channel naam ka hissa -> label, e.g. {"DOLLAR": "DFC", "E CLASS": "ECLASS"}
 }
 

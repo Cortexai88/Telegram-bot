@@ -1,5 +1,5 @@
 {
-  "version": "6",
+  "version": "7",
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -22,6 +22,7 @@
   "breakeven_after_pips": 70,
   "place_within_pips": 150,
   "miss_near_pips": 10,
+  "single_trade_tp1": true,
   "channel_labels": {
     "DOLLAR": "DFC",
     "E CLASS": "ECLASS",

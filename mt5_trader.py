@@ -132,7 +132,9 @@ class Trader:
             log.warning("SL nahi diya gaya, signal skip: %s", sig)
             return
         n = max(1, self.cfg["MAX_TPS"])
-        if getattr(sig, "tp_open", False):        # "TP3 Open": aakhri trade bina TP ke
+        if self._rule("single_trade_tp1", False):  # sirf ek trade, TP1 par, poora lot
+            tps = [next((t for t in sig.tps if t), None)]
+        elif getattr(sig, "tp_open", False):        # "TP3 Open": aakhri trade bina TP ke
             tps = sig.tps[: n - 1] + [None]
         else:
             tps = sig.tps[:n] or [None]
