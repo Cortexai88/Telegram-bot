@@ -186,6 +186,7 @@ class BotEngine:
         cfg = load_cfg()
         self.tg_status = "MT5 se connect ho raha hai..."
         self.trader = Trader(cfg)
+        self.trader.rules = self.app.rules
         self.tg_status = "Telegram se connect ho raha hai..."
         self.client = TelegramClient("tg_session", int(env("TG_API_ID")), env("TG_API_HASH"))
         await self.client.start(
@@ -239,7 +240,13 @@ class BotEngine:
                         log.warning("Signal skip (rules): %s", why)
                         return
                     rules.taken()
-                    self.trader.open_signal(result, event.id, lot=rules.lot_for(result.symbol))
+                    try:
+                        title = (await event.get_chat()).title or ""
+                    except Exception:
+                        title = ""
+                    label = self.trader.next_label(rules.label_prefix(title))
+                    log.info("%s (%s): %s %s", label, title or "?", result.side, result.symbol)
+                    self.trader.open_signal(result, event.id, lot=rules.lot_for(result.symbol), label=label)
                 elif result:
                     reply_to = event.reply_to_msg_id if event.is_reply else None
                     for cmd in result:
@@ -255,6 +262,7 @@ class BotEngine:
                 rr = self.app.rules
                 try:
                     ex = asyncio.get_running_loop().run_in_executor
+                    await ex(None, self.trader.check_waiting)
                     if rr.rules.get("cancel_if_tp1_before_entry", True):
                         await ex(None, self.trader.check_missed)
                     be = float(rr.rules.get("breakeven_after_pips") or 0)
@@ -282,7 +290,8 @@ SETTINGS = [  # (key, label, type, hint)
     ("REQUIRE_SL", "Bina SL wala signal skip", "bool", ""),
 ]
 
-COLS = [("Time", 80), ("Symbol", 95), ("Side", 70), ("Lot", 60), ("Price", 95), ("SL", 95), ("TP", 95), ("Status", 120)]
+COLS = [("Signal", 95), ("Time", 70), ("Symbol", 85), ("Side", 60), ("Lot", 55), ("Price", 85), ("SL", 85),
+        ("TP", 85), ("Status", 120)]
 
 
 def F(size=13, weight="normal"):
@@ -384,7 +393,7 @@ class App:
         tr.pack(fill="both", expand=True, padx=pad, pady=(14, 0))
         th = ctk.CTkFrame(tr, fg_color="transparent")
         th.pack(fill="x", padx=16, pady=(12, 6))
-        ctk.CTkLabel(th, text="Aaj ke trades", font=F(15, "bold"), text_color=TEXT).pack(side="left")
+        ctk.CTkLabel(th, text="Signals & trades", font=F(15, "bold"), text_color=TEXT).pack(side="left")
         self.stats = ctk.CTkLabel(th, text="", font=F(12), text_color=MUTED)
         self.stats.pack(side="right")
         hdr = ctk.CTkFrame(tr, fg_color=CARD2, corner_radius=8, height=32)
@@ -504,12 +513,13 @@ class App:
         for i, r in enumerate(reversed(rows)):
             side_c = GREEN_H if r["side"] == "BUY" else RED_H
             st = r["status"]
-            st_c = AMBER if st == "DRY RUN" else BLUE if st == "OPEN" else RED_H if st == "FAIL" else \
+            st_c = AMBER if st == "DRY RUN" else BLUE if st in ("OPEN", "PENDING") else RED_H if st == "FAIL" else \
+                MUTED if st.startswith("WAITING") else \
                 (GREEN_H if "+" in st else RED_H)
-            vals = [(r["time"], MUTED), (r["symbol"], TEXT), (r["side"], side_c), (r["lot"], TEXT),
+            vals = [(r.get("label") or "-", BLUE), (r["time"], MUTED), (r["symbol"], TEXT), (r["side"], side_c), (r["lot"], TEXT),
                     (f(r["price"]), TEXT), (f(r["sl"]), RED_H), (f(r["tp"]), GREEN_H), (st, st_c)]
             for j, (v, c) in enumerate(vals):
-                ctk.CTkLabel(self.rows, text=str(v), font=F(12, "bold" if j in (2, 7) else "normal"),
+                ctk.CTkLabel(self.rows, text=str(v), font=F(12, "bold" if j in (0, 3, 8) else "normal"),
                              text_color=c).grid(row=i, column=j, pady=3)
 
     # ---------- update + rules (background) ----------

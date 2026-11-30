@@ -14,6 +14,8 @@ except Exception as _e:      # Linux/Mac par sirf DRY_RUN chalega
     MT5_IMPORT_ERROR = f"{type(_e).__name__}: {_e}"
 
 STATE_FILE = "trades_state.json"
+WAIT_FILE = "waiting_signals.json"
+COUNT_FILE = "signal_counters.json"
 
 
 class Trader:
@@ -22,6 +24,9 @@ class Trader:
         self.dry = cfg["DRY_RUN"]
         self.state = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}
         self.session_log = []      # is session ke trades (DRY RUN mein bhi), GUI ke liye
+        self.waiting = json.load(open(WAIT_FILE)) if os.path.exists(WAIT_FILE) else []
+        self.counters = json.load(open(COUNT_FILE)) if os.path.exists(COUNT_FILE) else {}
+        self.rules = None          # GUI rules object (pip size, 150 pips wala rule)
         self.connected = False
         self.account_text = "DRY RUN (MT5 nahi)"
         if mt5 is None:
@@ -48,6 +53,27 @@ class Trader:
     # ---------------- helpers ----------------
     def _save(self):
         json.dump(self.state, open(STATE_FILE, "w"), indent=2)
+
+    def _rule(self, key, default):
+        r = self.rules.rules if self.rules else {}
+        v = r.get(key, default)
+        return default if v is None else v
+
+    def _pip(self, symbol):
+        from signal_parser import pip_size
+        base = symbol[: -len(self.cfg["SYMBOL_SUFFIX"])] if self.cfg.get("SYMBOL_SUFFIX") and \
+            symbol.endswith(self.cfg["SYMBOL_SUFFIX"]) else symbol
+        return pip_size(base, self.rules.pip_sizes() if self.rules else None)
+
+    def next_label(self, prefix):
+        """DFC-001, DFC-002, ECLASS-001 ..."""
+        n = int(self.counters.get(prefix, 0)) + 1
+        self.counters[prefix] = n
+        json.dump(self.counters, open(COUNT_FILE, "w"))
+        return f"{prefix}-{n:03d}"
+
+    def _save_waiting(self):
+        json.dump(self.waiting, open(WAIT_FILE, "w"), indent=2)
 
     def broker_symbol(self, sym):
         sym = self.cfg["SYMBOL_MAP"].get(sym, sym) + self.cfg["SYMBOL_SUFFIX"]
@@ -97,7 +123,8 @@ class Trader:
         return res.order
 
     # ---------------- new signal ----------------
-    def open_signal(self, sig, msg_id, lot=None):
+    def open_signal(self, sig, msg_id, lot=None, label=None, from_waiting=False):
+        label = label or f"tg{msg_id}"
         sym = self.broker_symbol(sig.symbol)
         if not sym:
             return
@@ -134,6 +161,22 @@ class Trader:
                 kind = "LIMIT" if ((sig.side == "BUY") == (market > sig.entry)) else "STOP"
         if kind != "MARKET" and sig.entry:
             buy = sig.side == "BUY"
+            # Price pehle hi SL ke paar hai: signal bekaar
+            if mt5 and self.connected and sig.sl and ((buy and market <= sig.sl) or (not buy and market >= sig.sl)):
+                log.warning("%s: price %.5f SL %.5f ke paar ja chuka hai, signal skip.", label, market, sig.sl)
+                return
+            # 150 pips wala rule: price door ho to MT5 mein order mat lagao, app mein WAITING rakho
+            within = float(self._rule("place_within_pips", 0) or 0)
+            if within > 0 and not from_waiting and mt5 and self.connected:
+                dist = abs(market - sig.entry) / self._pip(sym)
+                if dist > within:
+                    import dataclasses
+                    self.waiting.append({"label": label, "msg_id": msg_id, "lot": lot, "symbol": sym,
+                                         "sig": dataclasses.asdict(sig), "created": time.strftime("%Y-%m-%d %H:%M")})
+                    self._save_waiting()
+                    log.info("%s WAITING: %s %s entry %s, price abhi %.0f pips door. %s pips paas aane par order lagega.",
+                             label, sig.side, sym, sig.entry, dist, int(within))
+                    return
             in_zone = sig.entry_range and sig.entry_range[0] <= market <= sig.entry_range[1]
             # Price pehle hi entry se behtar jagah par hai: limit order MT5 reject karega, market lagao
             already = (kind == "LIMIT" and ((buy and market <= sig.entry) or (not buy and market >= sig.entry))) \
@@ -162,7 +205,7 @@ class Trader:
             req = {
                 "action": action, "symbol": sym, "volume": lot, "type": otype,
                 "price": price, "deviation": self.cfg["SLIPPAGE_POINTS"],
-                "magic": self.cfg["MAGIC"], "comment": f"tg{msg_id}-TP{i}",
+                "magic": self.cfg["MAGIC"], "comment": f"{label}-TP{i}"[:31],
                 "type_time": mt5.ORDER_TIME_GTC if mt5 else 0,
             }
             if mt5:
@@ -175,13 +218,14 @@ class Trader:
             if t:
                 tickets.append(t)
             self.session_log.append({
-                "time": time.strftime("%H:%M:%S"), "symbol": sym, "side": sig.side, "lot": lot,
+                "label": label, "time": time.strftime("%H:%M:%S"), "symbol": sym, "side": sig.side, "lot": lot,
                 "price": price, "sl": sig.sl, "tp": tp,
                 "status": ("DRY RUN" if self.dry else "OPEN") if t else "FAIL"})
         if tickets:
             first_tp = next((x for x in tps if x), None)
             self.state[str(msg_id)] = {"symbol": sym, "entry": price, "tickets": tickets, "side": sig.side,
-                                       "tp1": first_tp, "pending": kind != "MARKET"}
+                                       "tp1": first_tp, "pending": kind != "MARKET", "label": label,
+                                       "near_seen": False}
             self._save()
 
     def _filling(self, sym):
@@ -245,9 +289,42 @@ class Trader:
             "magic": self.cfg["MAGIC"], "comment": "tg-close", "type_filling": self._filling(p.symbol),
         })
 
+    # ---------------- waiting signals (150 pips rule) ----------------
+    def check_waiting(self):
+        """WAITING signals: price paas aaye to MT5 mein pending order lagao."""
+        if not self.waiting or not mt5 or not self.connected:
+            return
+        from signal_parser import Signal
+        within = float(self._rule("place_within_pips", 0) or 0)
+        keep = []
+        for w in self.waiting:
+            d = dict(w["sig"])
+            if d.get("entry_range"):
+                d["entry_range"] = tuple(d["entry_range"])
+            sig = Signal(**d)
+            tick = mt5.symbol_info_tick(w["symbol"])
+            if not tick:
+                keep.append(w)
+                continue
+            market = tick.ask if sig.side == "BUY" else tick.bid
+            dist = abs(market - sig.entry) / self._pip(w["symbol"])
+            if within <= 0 or dist <= within:
+                log.info("%s: price ab %.0f pips door hai, order lag raha hai.", w["label"], dist)
+                self.open_signal(sig, w["msg_id"], w.get("lot"), w["label"], from_waiting=True)
+            else:
+                keep.append(w)
+        if len(keep) != len(self.waiting):
+            self.waiting = keep
+            self._save_waiting()
+
+    def cancel_waiting(self, label):
+        self.waiting = [w for w in self.waiting if w["label"] != label]
+        self._save_waiting()
+        log.info("%s WAITING se hata diya.", label)
+
     # ---------------- trade miss ----------------
     def check_missed(self):
-        """Pending (limit) order abhi laga nahi, lekin price TP1 tak pohanch gaya = trade miss.
+        """Price entry ke 10 pips paas aaya, order laga nahi, phir TP1 tak chala gaya = trade miss.
         Aise signal ke sab pending orders cancel kar do."""
         if self.dry or not mt5 or not self.connected:
             return
@@ -256,7 +333,7 @@ class Trader:
             return
         changed = False
         for mid, info in self.state.items():
-            if not info.get("pending") or not info.get("tp1"):
+            if not isinstance(info, dict) or not info.get("pending") or not info.get("tp1"):
                 continue
             mine = [orders[t] for t in info["tickets"] if t in orders]
             if not mine:
@@ -264,8 +341,15 @@ class Trader:
             tick = mt5.symbol_info_tick(info["symbol"])
             if not tick:
                 continue
+            px = tick.ask if info["side"] == "BUY" else tick.bid
+            near = float(self._rule("miss_near_pips", 10) or 10)
+            if abs(px - info["entry"]) / self._pip(info["symbol"]) <= near:
+                if not info.get("near_seen"):
+                    info["near_seen"] = True
+                    changed = True
+                continue
             hit = tick.bid >= info["tp1"] if info["side"] == "BUY" else tick.ask <= info["tp1"]
-            if hit:
+            if hit and info.get("near_seen", True):
                 log.warning("Trade miss: %s %s entry %s laga nahi aur price TP1 %s tak chala gaya. "
                             "%d pending order(s) cancel.", info["side"], info["symbol"], info["entry"],
                             info["tp1"], len(mine))
@@ -317,13 +401,34 @@ class Trader:
                 closed = [x for x in deals if x.position_id == d.position_id and x.entry == mt5.DEAL_ENTRY_OUT]
                 pnl = sum(x.profit + x.swap + x.commission for x in closed)
                 rows.append({
+                    "label": (d.comment or "").rsplit("-TP", 1)[0],
                     "time": time.strftime("%H:%M:%S", time.gmtime(d.time)), "symbol": d.symbol,
                     "side": "BUY" if d.type == mt5.DEAL_TYPE_BUY else "SELL", "lot": d.volume,
                     "price": d.price, "sl": None, "tp": None,
                     "status": "OPEN" if d.position_id in open_ids else f"CLOSED {pnl:+.2f}"})
+            for o in (mt5.orders_get() or []):
+                if o.magic != self.cfg["MAGIC"]:
+                    continue
+                rows.append({
+                    "label": (o.comment or "").rsplit("-TP", 1)[0],
+                    "time": time.strftime("%H:%M:%S", time.gmtime(o.time_setup)), "symbol": o.symbol,
+                    "side": "BUY" if o.type in (mt5.ORDER_TYPE_BUY_LIMIT, mt5.ORDER_TYPE_BUY_STOP) else "SELL",
+                    "lot": o.volume_current, "price": o.price_open, "sl": o.sl or None, "tp": o.tp or None,
+                    "status": "PENDING"})
             rows += [r for r in self.session_log if r["status"] in ("DRY RUN", "FAIL")]
         else:
             rows = list(self.session_log)
+        for w in self.waiting:
+            sg = w["sig"]
+            dist = ""
+            if mt5 and self.connected:
+                tick = mt5.symbol_info_tick(w["symbol"])
+                if tick and sg.get("entry"):
+                    px = tick.ask if sg["side"] == "BUY" else tick.bid
+                    dist = f" {abs(px - sg['entry']) / self._pip(w['symbol']):.0f}p"
+            rows.append({"label": w["label"], "time": w["created"][-5:], "symbol": w["symbol"],
+                         "side": sg["side"], "lot": w.get("lot") or "-", "price": sg.get("entry"),
+                         "sl": sg.get("sl"), "tp": (sg.get("tps") or [None])[0], "status": "WAITING" + dist})
         return rows
 
     def shutdown(self):

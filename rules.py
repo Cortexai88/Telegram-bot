@@ -36,6 +36,9 @@ DEFAULT_RULES = {
     "zone_entry": "middle",       # zone mein entry: near / middle / far
     "cancel_if_tp1_before_entry": True,   # limit laga nahi aur price TP1 tak gaya = trade miss, cancel
     "breakeven_after_pips": 0,    # e.g. 70 = trade 70 pips profit mein ho to SL entry par
+    "place_within_pips": 0,       # e.g. 150 = price entry se 150 pips ke andar aaye tab MT5 mein order lagao
+    "miss_near_pips": 10,         # trade miss: price entry ke itne pips paas aa kar wapas TP1 tak jaye
+    "channel_labels": {},         # channel naam ka hissa -> label, e.g. {"DOLLAR": "DFC", "E CLASS": "ECLASS"}
 }
 
 
@@ -126,6 +129,14 @@ class Rules:
 
     def zone_entry(self):
         return str(self.rules.get("zone_entry") or "middle").lower()
+
+    def label_prefix(self, title):
+        t = (title or "").upper()
+        for k, v in (self.rules.get("channel_labels") or {}).items():
+            if k.upper() in t:
+                return v
+        words = re.findall(r"[A-Z0-9]+", t)
+        return "".join(w[0] for w in words)[:5] or "SIG"
 
     def lot_for(self, symbol):
         v = (self.rules.get("lot_per_symbol") or {}).get(symbol)
