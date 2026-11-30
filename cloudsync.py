@@ -249,6 +249,11 @@ class CloudSync:
             if e.running:
                 ui(e.restart)
             return f"Lot {lot} set"
+        if cmd == "test_trade":
+            t = e.trader
+            if not t:
+                return "bot band hai"
+            return t.test_trade()
         if cmd == "cancel_waiting":
             t = e.trader
             if not t:

@@ -122,6 +122,30 @@ class Trader:
         log.info("Order OK ticket=%s %s", res.order, req.get("comment"))
         return res.order
 
+    # ---------------- test trade (sirf DEMO) ----------------
+    def test_trade(self, symbol="XAUUSD", lot=0.01, pips=100):
+        """Check karne ke liye ek chhota market BUY, SL/TP +-100 pips. REAL account par kabhi nahi."""
+        if self.dry or not (mt5 and self.connected):
+            return "DRY RUN ya MT5 band hai, test trade nahi laga"
+        if mt5.account_info().trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
+            log.warning("Test trade sirf DEMO account par lagta hai. Skip.")
+            return "REAL account hai, test trade nahi lagaya"
+        sym = self.broker_symbol(symbol)
+        if not sym:
+            return f"{symbol} symbol nahi mila"
+        tick = mt5.symbol_info_tick(sym)
+        pip = self._pip(sym)
+        label = self.next_label("TEST")
+        req = {"action": mt5.TRADE_ACTION_DEAL, "symbol": sym, "volume": float(lot), "type": mt5.ORDER_TYPE_BUY,
+               "price": tick.ask, "sl": round(tick.ask - pips * pip, 2), "tp": round(tick.ask + pips * pip, 2),
+               "deviation": self.cfg["SLIPPAGE_POINTS"], "magic": self.cfg["MAGIC"], "comment": f"{label}-TP1",
+               "type_time": mt5.ORDER_TIME_GTC, "type_filling": self._filling(sym)}
+        t = self._send(req)
+        if not t:
+            return "test trade fail (log dekhein)"
+        log.info("%s: TEST BUY %s %s @ %.2f SL %.2f TP %.2f", label, lot, sym, req["price"], req["sl"], req["tp"])
+        return f"{label} BUY {lot} {sym} @ {req['price']:.2f} SL {req['sl']} TP {req['tp']}"
+
     # ---------------- new signal ----------------
     def open_signal(self, sig, msg_id, lot=None, label=None, from_waiting=False):
         label = label or f"tg{msg_id}"
