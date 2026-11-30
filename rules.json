@@ -1,5 +1,5 @@
 {
-  "version": "4",
+  "version": "5",
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -18,5 +18,6 @@
     "XAUUSD": 0.1
   },
   "zone_entry": "near",
-  "cancel_if_tp1_before_entry": true
+  "cancel_if_tp1_before_entry": true,
+  "breakeven_after_pips": 70
 }

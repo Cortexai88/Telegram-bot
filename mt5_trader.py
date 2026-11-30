@@ -277,6 +277,31 @@ class Trader:
         if changed:
             self._save()
 
+    # ---------------- breakeven ----------------
+    def check_breakeven(self, be_pips, pip_sizes=None):
+        """Trade X pips profit mein chala jaye to SL entry (breakeven) par le aao. Sirf ek dafa."""
+        if self.dry or not mt5 or not self.connected or not be_pips:
+            return
+        from signal_parser import pip_size
+        for p in (mt5.positions_get() or []):
+            if p.magic != self.cfg["MAGIC"]:
+                continue
+            buy = p.type == mt5.POSITION_TYPE_BUY
+            if p.sl and ((buy and p.sl >= p.price_open) or (not buy and p.sl <= p.price_open)):
+                continue                                    # pehle hi breakeven ya behtar
+            base = p.symbol[: -len(self.cfg["SYMBOL_SUFFIX"])] if self.cfg["SYMBOL_SUFFIX"] else p.symbol
+            pip = pip_size(base, pip_sizes)
+            tick = mt5.symbol_info_tick(p.symbol)
+            if not tick:
+                continue
+            gain = ((tick.bid - p.price_open) if buy else (p.price_open - tick.ask)) / pip
+            if gain >= be_pips:
+                r = self._send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
+                                "sl": p.price_open, "tp": p.tp, "magic": self.cfg["MAGIC"]})
+                if r:
+                    log.info("Breakeven: %s %s +%.0f pips, SL entry %s par", "BUY" if buy else "SELL",
+                             p.symbol, gain, p.price_open)
+
     # ---------------- GUI helpers ----------------
     def today_trades(self):
         """Aaj ke trades: MT5 history (asal) + is session ke DRY RUN / fail entries."""

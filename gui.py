@@ -252,11 +252,16 @@ class BotEngine:
         async def watch_missed():
             while True:
                 await asyncio.sleep(5)
-                if self.app.rules.rules.get("cancel_if_tp1_before_entry", True):
-                    try:
-                        await asyncio.get_running_loop().run_in_executor(None, self.trader.check_missed)
-                    except Exception:
-                        log.exception("Trade-miss check mein error")
+                rr = self.app.rules
+                try:
+                    ex = asyncio.get_running_loop().run_in_executor
+                    if rr.rules.get("cancel_if_tp1_before_entry", True):
+                        await ex(None, self.trader.check_missed)
+                    be = float(rr.rules.get("breakeven_after_pips") or 0)
+                    if be > 0:
+                        await ex(None, self.trader.check_breakeven, be, rr.pip_sizes())
+                except Exception:
+                    log.exception("Trade-miss / breakeven check mein error")
         self.loop.create_task(watch_missed())
 
         self.tg_status = "Connected"
