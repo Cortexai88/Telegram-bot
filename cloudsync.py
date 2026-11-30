@@ -1,0 +1,141 @@
+"""Cloud sync: app ka haal (signals, trades, log) aapke PRIVATE GitHub repo mein bhejta hai,
+taake Claude wahan se dekh sake. Sirf bhejta hai, wahan se koi order nahi aata.
+
+.env mein (Settings > Cloud sync):
+  SYNC_REPO=username/fx-bot-logs      (PRIVATE repo)
+  SYNC_TOKEN=github_pat_...           (fine-grained token: sirf usi repo par Contents read/write)
+Token sirf is computer ki .env mein rehta hai.
+"""
+import base64
+import datetime as dt
+import hashlib
+import json
+import logging
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from net import urlopen
+
+log = logging.getLogger("sync")
+INTERVAL = 60
+HEARTBEAT = 600
+LOG_LINES = 3000
+# log mein galti se koi secret aa jaye to hata do
+_SECRET = re.compile(r"(github_pat_\w+|ghp_\w+|password\S*\s*[:=]\s*\S+)", re.I)
+
+
+class CloudSync:
+    def __init__(self, app, base_dir):
+        self.app = app
+        self.base = base_dir
+        self.hashes = {}
+        self.shas = {}
+        self.pushed = {}
+        self.status = "Off"
+        self.last_ok = 0.0
+        self._warned = False
+
+    def start(self):
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _cfg(self):
+        repo = (os.getenv("SYNC_REPO") or "").strip().strip("/")
+        tok = (os.getenv("SYNC_TOKEN") or "").strip()
+        if repo.startswith("https://github.com/"):
+            repo = repo[len("https://github.com/"):]
+        return (repo, tok) if repo.count("/") == 1 and tok else (None, None)
+
+    def _loop(self):
+        time.sleep(20)
+        while True:
+            repo, tok = self._cfg()
+            if repo:
+                try:
+                    self.push_all(repo, tok)
+                    if self.status != "ON":
+                        log.info("Cloud sync ON: %s (har %s second)", repo, INTERVAL)
+                    self.status = "ON"
+                    self.last_ok = time.time()
+                    self._warned = False
+                except Exception as e:
+                    self.status = "Error"
+                    if not self._warned:
+                        log.warning("Cloud sync nahi hua: %s", e)
+                        self._warned = True
+            else:
+                self.status = "Off"
+            time.sleep(INTERVAL)
+
+    # ---------- GitHub contents API ----------
+    def _api(self, method, url, tok, body=None):
+        req = urllib.request.Request(url, method=method, data=json.dumps(body).encode() if body else None,
+                                     headers={"Authorization": f"Bearer {tok}",
+                                              "Accept": "application/vnd.github+json",
+                                              "User-Agent": "FxSignalBot"})
+        with urlopen(req, timeout=30) as r:
+            return json.loads(r.read() or b"{}")
+
+    def _put(self, repo, tok, path, text, key=None):
+        """key: badlaav check karne wala text. Kuch na badle to 10 minute mein ek dafa hi bhejo."""
+        h = hashlib.sha1((key if key is not None else text).encode("utf-8")).hexdigest()
+        if self.hashes.get(path) == h and time.time() - self.pushed.get(path, 0) < HEARTBEAT:
+            return
+        url = f"https://api.github.com/repos/{repo}/contents/{path}"
+        sha = self.shas.get(path)
+        if sha is None:
+            try:
+                sha = self._api("GET", url, tok).get("sha")
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise RuntimeError(f"GitHub {e.code} (repo naam ya token check karein)")
+                sha = None
+        body = {"message": f"sync {path}", "content": base64.b64encode(text.encode("utf-8")).decode()}
+        if sha:
+            body["sha"] = sha
+        try:
+            res = self._api("PUT", url, tok, body)
+        except urllib.error.HTTPError as e:
+            self.shas.pop(path, None)          # sha purani ho to agli baar dobara lo
+            raise RuntimeError(f"GitHub {e.code} (token ko is repo par Contents: Read and write chahiye)")
+        self.shas[path] = res.get("content", {}).get("sha")
+        self.hashes[path] = h
+        self.pushed[path] = time.time()
+
+    # ---------- data ----------
+    def _log_today(self):
+        p = os.path.join(self.base, "bot.log")
+        if not os.path.exists(p):
+            return ""
+        today = dt.date.today().isoformat()
+        with open(p, encoding="utf-8", errors="replace") as f:
+            lines = [ln for ln in f.read().splitlines()[-20000:] if ln.startswith(today)]
+        return "\n".join(_SECRET.sub("[hidden]", ln) for ln in lines[-LOG_LINES:]) + "\n"
+
+    def _status(self):
+        a = self.app
+        e, t = a.engine, a.engine.trader
+        from version import VERSION
+        return {
+            "updated": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "updated_utc": dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
+            "version": VERSION,
+            "dry_run": (os.getenv("DRY_RUN") or "true").lower() == "true",
+            "telegram": e.tg_status,
+            "channels": e.channel_names,
+            "mt5": (t.account_text if t and t.connected else "not connected"),
+            "rules_version": a.rules.version,
+            "lot": os.getenv("FIXED_LOT"),
+            "risk_percent": os.getenv("RISK_PERCENT"),
+            "today": list(getattr(a, "last_rows", []) or []),
+            "waiting": list(getattr(t, "waiting", []) or []) if t else [],
+        }
+
+    def push_all(self, repo, tok):
+        st = self._status()
+        key = json.dumps({k: v for k, v in st.items() if not k.startswith("updated")}, default=str)
+        self._put(repo, tok, "status.json", json.dumps(st, indent=1, default=str, ensure_ascii=False), key)
+        self._put(repo, tok, f"logs/{dt.date.today().isoformat()}.log", self._log_today())

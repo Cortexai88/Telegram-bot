@@ -41,6 +41,7 @@ from signal_parser import parse, Signal, resolve
 from mt5_trader import Trader
 from rules import Rules
 import updater
+from cloudsync import CloudSync
 from version import VERSION
 
 # ---------- Theme ----------
@@ -288,6 +289,8 @@ SETTINGS = [  # (key, label, type, hint)
     ("SYMBOL_SUFFIX", "Symbol suffix", "text", "XAUUSD ke liye khaali"),
     ("DRY_RUN", "DRY RUN (test mode)", "bool", "ON = koi asal order nahi"),
     ("REQUIRE_SL", "Bina SL wala signal skip", "bool", ""),
+    ("SYNC_REPO", "Cloud sync repo (private)", "text", "e.g. Cortexai88/fx-bot-logs"),
+    ("SYNC_TOKEN", "Cloud sync token", "secret", "GitHub fine-grained token"),
 ]
 
 COLS = [("Signal", 95), ("Time", 70), ("Symbol", 85), ("Side", 60), ("Lot", 55), ("Price", 85), ("SL", 85),
@@ -335,12 +338,15 @@ class App:
         self.prev_channels = []
         self.update_info = None
         self._rows_sig = None
+        self.last_rows = []
         ensure_env_file()
         load_dotenv(ENV_PATH, override=True)
         self._build()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(300, self.refresh)
         self.root.after(3000, self.bg_checks)
+        self.sync = CloudSync(self, bot.BASE_DIR)
+        self.sync.start()
         # Settings poori hon to window khulte hi bot khud start (PC/VPS restart ke baad kaam aata hai)
         if env("AUTO_START", "true").lower() == "true" and env("TG_API_ID").isdigit() \
                 and env("TG_API_HASH") and env("TG_CHANNELS") and os.path.exists("tg_session.session"):
@@ -472,6 +478,7 @@ class App:
                 rows = t.today_trades()
             except Exception:
                 rows = []
+        self.last_rows = rows
         self._render_rows(rows)
         self.root.after(1500, self.refresh)
 
@@ -686,7 +693,7 @@ class App:
 
     def settings_dialog(self):
         load_dotenv(ENV_PATH, override=True)
-        d = self._dialog("Settings", 560, 600)
+        d = self._dialog("Settings", 560, 700)
         ctk.CTkLabel(d, text="Settings", font=F(20, "bold"), text_color=TEXT).pack(anchor="w", padx=24, pady=(20, 2))
         ctk.CTkLabel(d, text="Yeh sab isi computer ki .env file mein save hota hai.", font=F(12),
                      text_color=MUTED).pack(anchor="w", padx=24, pady=(0, 10))
