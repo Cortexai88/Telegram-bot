@@ -57,6 +57,8 @@ def download_and_restart(url, progress=None):
     with urlopen(req, timeout=120) as resp, open(new, "wb") as f:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0
+        log.info("Download shuru: %.1f MB", total / 1e6 if total else 0)
+        next_log = 0.25
         while True:
             chunk = resp.read(256 * 1024)
             if not chunk:
@@ -65,6 +67,9 @@ def download_and_restart(url, progress=None):
             done += len(chunk)
             if progress and total:
                 progress(done / total)
+            if total and done / total >= next_log:
+                log.info("Download %d%%", int(done / total * 100))
+                next_log += 0.25
     if os.path.getsize(new) < 1_000_000:
         os.remove(new)
         raise RuntimeError("Download adhoori hai, baad mein dobara try karein.")

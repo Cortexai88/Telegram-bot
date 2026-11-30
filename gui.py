@@ -513,7 +513,8 @@ class App:
             try:
                 info = updater.check()
             except Exception as e:
-                self.root.after(0, lambda: self.info("Update", f"Update check nahi ho saka: {e}"))
+                log.error("Update check nahi ho saka: %s", e)
+                self.root.after(0, lambda m=str(e): self.info("Update", f"Update check nahi ho saka: {m}"))
                 return
             self.rules.refresh(force=True)
             if not info:
@@ -535,10 +536,17 @@ class App:
         def work():
             try:
                 updater.download_and_restart(url, progress=lambda p: self.root.after(
-                    0, lambda: self.b_upd.configure(text=f"{int(p * 100)}%")))
+                    0, lambda p=p: self.b_upd.configure(text=f"{int(p * 100)}%")))
             except Exception as e:
-                self.root.after(0, lambda: (self.b_upd.configure(text="⟳  Update", state="normal"),
-                                            self.info("Update fail", str(e))))
+                msg = (f"Update download nahi hua: {e}\n\nYeh link browser mein khol kar exe khud download "
+                       f"kar lein:\nhttps://github.com/{updater.repo()}/releases/latest")
+                log.error("Update fail: %s", e)
+
+                def back(m=msg):
+                    self.b_upd.configure(text="⟳  Update", state="normal")
+                    self.info("Update fail", m)
+                    self.engine.start()          # update ke liye roka gaya bot wapas chalao
+                self.root.after(0, back)
         threading.Thread(target=work, daemon=True).start()
 
     # ---------- channels ----------
@@ -562,7 +570,7 @@ class App:
             try:
                 dialogs = asyncio.run_coroutine_threadsafe(fetch(), e.loop).result(60)
             except Exception as ex:
-                self.root.after(0, lambda: self.info("Channels", f"Channels ki list nahi aayi: {ex}"))
+                self.root.after(0, lambda m=str(ex): self.info("Channels", f"Channels ki list nahi aayi: {m}"))
                 return
             self.root.after(0, lambda: self._save_channels(dialogs))
         threading.Thread(target=work, daemon=True).start()
