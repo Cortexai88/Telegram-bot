@@ -76,10 +76,26 @@ class Trader:
         json.dump(self.waiting, open(WAIT_FILE, "w"), indent=2)
 
     def broker_symbol(self, sym):
-        sym = self.cfg["SYMBOL_MAP"].get(sym, sym) + self.cfg["SYMBOL_SUFFIX"]
-        if mt5 and not mt5.symbol_select(sym, True):
-            log.error("Symbol %s broker par nahi mila. SYMBOL_SUFFIX / SYMBOL_MAP check karein.", sym)
-            return None
+        base = self.cfg["SYMBOL_MAP"].get(sym, sym)
+        suf = self.cfg["SYMBOL_SUFFIX"]
+        if suf.upper() == base.upper():          # Settings mein suffix ki jagah poora symbol likh diya
+            suf = ""
+        if not mt5:
+            return base + suf
+        cands = []
+        for c in (base + suf, base, base + "m", base + ".", base + "+", base + ".a"):
+            if c not in cands:
+                cands.append(c)
+        for c in cands:
+            if mt5.symbol_select(c, True):
+                if c != base + suf and not getattr(self, "_sym_warned", False):
+                    log.warning("Symbol %s nahi mila, %s use ho raha hai. Settings > Symbol suffix theek kar lein.",
+                                base + suf, c)
+                    self._sym_warned = True
+                return c
+        log.error("Symbol %s broker par nahi mila (try: %s). SYMBOL_SUFFIX / SYMBOL_MAP check karein.",
+                  base, ", ".join(cands))
+        return None
         return sym
 
     def _lot(self, sym, side, entry, sl):
