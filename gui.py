@@ -331,10 +331,14 @@ class BotEngine:
                 await asyncio.get_running_loop().run_in_executor(None, process, text, mid, nm, None, d, True)
             if new:
                 log.info("Earlier messages done.")
+        def day_start():
+            """Aaj ka din user ke time zone (default Pakistan, UTC+5) ki aadhi raat se."""
+            off = dt.timedelta(hours=float(self.app.rules.rules.get("day_start_utc_offset", 5)))
+            local = dt.datetime.now(dt.timezone.utc) + off
+            return local.replace(hour=0, minute=0, second=0, microsecond=0) - off
         self.backfill = lambda hours=None: asyncio.run_coroutine_threadsafe(backfill(
-            dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=float(hours)) if hours else
-            dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)), self.loop)
-        self.loop.create_task(backfill(dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)))
+            dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=float(hours)) if hours else day_start()), self.loop)
+        self.loop.create_task(backfill(day_start()))
 
         async def watch_missed():
             while True:

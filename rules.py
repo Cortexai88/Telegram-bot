@@ -51,7 +51,8 @@ DEFAULT_RULES = {
     "friday_close_utc": "20:00",
     "monday_open_utc": "02:00",
     "risky_lot_factor": 1,        # channel "risky / small lot" kahe to lot x yeh (1 = band)
-    "setup_history": {},          # channel history se setup-wise TP/SL/BE (accuracy ke liye)
+    "setup_history": {},
+    "day_start_utc_offset": 5,    # "aaj" kab se: Pakistan time (UTC+5) ki aadhi raat          # channel history se setup-wise TP/SL/BE (accuracy ke liye)
 }
 
 
