@@ -147,6 +147,10 @@ class Trader:
                 log.warning("Spread %.0f points zyada hai, skip.", spread_pts)
                 return
             market = tick.ask if sig.side == "BUY" else tick.bid
+            if sig.entry and abs(market - sig.entry) / market > 0.1:
+                log.warning("%s: entry %s market %.2f se 10%% se zyada door hai, yeh signal nahi lagta. Skip.",
+                            label, sig.entry, market)
+                return
         else:
             market = sig.entry or 0
 
@@ -252,10 +256,15 @@ class Trader:
         if tickets is not None:
             poss = [p for p in poss if p.ticket in tickets or p.identifier in tickets]
             ords = [o for o in ords if o.ticket in tickets]
+        elif not self.cfg["COMMAND_APPLIES_TO_ALL"]:
+            # Channels follow-up mein sirf "#28 GOLD" ya "XAUUSD:17" likhte hain, reply nahi karte.
+            # Sirf symbol se sab GOLD trades band/BE karna khatarnak hai, is liye skip.
+            log.warning("Command %s kis signal ke liye hai pata nahi (reply nahi). Skip, koi trade nahi chheda.", cmd.action)
+            return [], []
         elif sym:
             poss = [p for p in poss if p.symbol == sym]
             ords = [o for o in ords if o.symbol == sym]
-        elif cmd.action != "CLOSE_ALL" and not self.cfg["COMMAND_APPLIES_TO_ALL"]:
+        elif cmd.action != "CLOSE_ALL":
             log.warning("Command %s kis trade ke liye hai pata nahi (na reply, na symbol). Skip.", cmd.action)
             return [], []
         return poss, ords

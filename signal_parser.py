@@ -60,9 +60,11 @@ class Command:
 
 def _norm(text: str) -> str:
     t = text.upper()
+    t = re.sub(r"#(\d+)([A-Z])", r"#\1 \2", t)          # "#23GOLD" -> "#23 GOLD"
     # emojis / special chars hata do, sirf useful cheezein rakho
     t = re.sub(r"[^\w\s\.\-:@/,]", " ", t)
     t = t.replace(",", " ")
+    t = re.sub(r"\bSE\.?\s*(LIMIT)\b", r"SELL \1", t)      # "SE. LIMIT" -> "SELL LIMIT"
     return t
 
 
@@ -108,11 +110,13 @@ def parse(text: str, extra_aliases: Optional[dict] = None):
         return cmds
 
     # ---------- New signal ----------
-    side_m = re.search(r"\b(BUY|SELL|LONG|SHORT)\b(\s+(LIMIT|STOP))?", t)
+    side_m = re.search(r"\b(BUY|SELL|LONG|SHORT)\b(\s+(LIMIT|STOP|ZONE))?", t)
     if not side_m or not symbol:
         return None
     side = {"LONG": "BUY", "SHORT": "SELL"}.get(side_m.group(1), side_m.group(1))
     kind = side_m.group(3) or "MARKET"
+    if kind == "ZONE":                   # "SELL ZONE:4018-4021" = limit order zone par, market nahi
+        kind = "LIMIT"
 
     sl, sl_pips = None, None
     m = re.search(r"\b(?:SL|S/L|STOP\s*LOSS|STOPLOSS)\b[^\n]*?" + NUM + r"\s*PIPS?\b", t)
