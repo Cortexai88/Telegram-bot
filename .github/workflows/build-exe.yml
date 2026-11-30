@@ -44,9 +44,14 @@ jobs:
 
       - name: Install
         if: steps.ver.outputs.exists == 'false'
+        shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements.txt
+          # Antivirus false positive kam karne ke liye: PyInstaller ka bootloader khud compile karo
+          # (prebuilt bootloader ko Defender/Chrome aksar "virus" keh dete hain).
+          $env:PYINSTALLER_COMPILE_BOOTLOADER = "1"
+          pip install --no-binary pyinstaller pyinstaller==6.11.1
 
       - name: Packages check
         if: steps.ver.outputs.exists == 'false'
@@ -59,7 +64,9 @@ jobs:
       - name: Build exe
         if: steps.ver.outputs.exists == 'false'
         run: >
-          python -m PyInstaller --noconfirm --clean --onefile --windowed --name FxSignalBot
+          python make_version_info.py &&
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx --name FxSignalBot
+          --version-file version_info.txt
           --add-data ".env.example;." --collect-data customtkinter
           --collect-all MetaTrader5 --hidden-import MetaTrader5 --hidden-import numpy
           --collect-data certifi --hidden-import certifi

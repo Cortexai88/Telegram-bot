@@ -90,6 +90,10 @@ echo %date% %time% update shuru > "{ulog}"
 set n=0
 :retry
 ping -n 3 127.0.0.1 >nul
+if not exist "{new}" (
+  echo new exe missing - antivirus ne hata di? >> "{ulog}"
+  goto run
+)
 move /y "{new}" "{exe}" >> "{ulog}" 2>&1
 if not errorlevel 1 goto ok
 set /a n+=1
