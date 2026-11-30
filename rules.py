@@ -11,6 +11,8 @@ import re
 import time
 import urllib.request
 
+from net import urlopen
+
 from version import DEFAULT_REPO
 
 log = logging.getLogger("rules")
@@ -66,7 +68,7 @@ class Rules:
             return
         try:
             req = urllib.request.Request(f"{u}?t={int(time.time())}", headers={"User-Agent": "FxSignalBot"})
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urlopen(req, timeout=15) as resp:
                 data = json.load(resp)
             old = self.version
             self._apply(data, "cloud")

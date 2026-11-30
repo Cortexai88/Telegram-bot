@@ -61,6 +61,7 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --name FxSignalBot
           --add-data ".env.example;." --collect-data customtkinter
           --collect-all MetaTrader5 --hidden-import MetaTrader5 --hidden-import numpy
+          --collect-data certifi --hidden-import certifi
           --exclude-module unittest --exclude-module pydoc
           gui.py
 

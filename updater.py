@@ -10,6 +10,8 @@ import sys
 import tempfile
 import urllib.request
 
+from net import urlopen
+
 from version import VERSION, DEFAULT_REPO
 
 log = logging.getLogger("update")
@@ -34,7 +36,7 @@ def check():
     if r.startswith("OWNER/"):
         return None
     req = urllib.request.Request(f"https://api.github.com/repos/{r}/releases/latest", headers=UA)
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urlopen(req, timeout=20) as resp:
         data = json.load(resp)
     tag = data.get("tag_name", "")
     if _ver(tag) <= _ver(VERSION):
@@ -52,7 +54,7 @@ def download_and_restart(url, progress=None):
     exe = sys.executable
     new = exe + ".new"
     req = urllib.request.Request(url, headers={"User-Agent": UA["User-Agent"]})
-    with urllib.request.urlopen(req, timeout=120) as resp, open(new, "wb") as f:
+    with urlopen(req, timeout=120) as resp, open(new, "wb") as f:
         total = int(resp.headers.get("Content-Length") or 0)
         done = 0
         while True:

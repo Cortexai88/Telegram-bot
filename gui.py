@@ -13,13 +13,21 @@ import threading
 if "--selftest" in sys.argv:
     # CI check: exe ke andar zaroori packages hain ya nahi. Natija selftest.txt mein.
     _out = []
-    for _m in ("MetaTrader5", "numpy", "telethon", "customtkinter", "dotenv"):
+    for _m in ("MetaTrader5", "numpy", "telethon", "customtkinter", "dotenv", "certifi"):
         try:
             __import__(_m)
             _out.append(f"OK {_m}")
         except Exception as _e:
             _out.append(f"FAIL {_m}: {type(_e).__name__}: {_e}")
     _dir = os.path.dirname(sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__))
+    try:   # HTTPS check: GitHub se rules file aati hai ya nahi
+        import urllib.request
+        from net import urlopen
+        urlopen(urllib.request.Request("https://raw.githubusercontent.com/Cortexai88/Telegram-bot/main/rules.json",
+                                       headers={"User-Agent": "FxSignalBot"}), timeout=20).read()
+        _out.append("OK https")
+    except Exception as _e:
+        _out.append(f"FAIL https: {_e}")
     open(os.path.join(_dir, "selftest.txt"), "w").write("\n".join(_out))
     sys.exit(1 if any(x.startswith("FAIL") for x in _out) else 0)
 
