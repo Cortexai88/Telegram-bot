@@ -6,6 +6,13 @@
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#0a0c10">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="FxSignalBot">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="favicon-32.png">
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="manifest" href="manifest.json">
 <title>FxSignalBot</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
@@ -23,8 +30,7 @@ body{padding-bottom:calc(84px + var(--safe))}
 .top{position:sticky;top:0;z-index:5;background:linear-gradient(180deg,#0a0c10 70%,#0a0c10e0);backdrop-filter:blur(8px);
 padding:14px 0 10px;border-bottom:1px solid #ffffff08}
 .top .wrap{display:flex;align-items:center;gap:12px}
-.logo{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;font-size:22px;
-background:linear-gradient(135deg,var(--gold2),var(--gold) 55%,#a87b1f);color:#1a1205;font-weight:800;box-shadow:0 6px 20px #e8b84a33}
+.logo{width:44px;height:44px;border-radius:12px;flex:none;box-shadow:0 6px 20px #e8b84a2a}
 h1{font-size:19px;margin:0;line-height:1.15;letter-spacing:-.2px}
 .sub{color:var(--mute);font-size:12.5px}
 .sub.e{color:var(--red)}
@@ -123,7 +129,7 @@ nav button.on{color:var(--gold2);background:#e8b84a14}
 <body>
 
 <div id="login" hidden>
-  <div style="text-align:center;margin-bottom:18px"><div class="logo" style="margin:0 auto 10px;width:56px;height:56px;font-size:28px">⚡</div>
+  <div style="text-align:center;margin-bottom:18px"><img class="logo" src="logo.svg" alt="" style="margin:0 auto 10px;width:72px;height:72px;border-radius:18px;display:block">
   <h1 style="font-size:24px">FxSignalBot</h1><div class="sub">Apna bot phone se dekhein aur chalaein</div></div>
   <div class="card">
     <label for="repo">Logs repo</label><input id="repo" autocomplete="off" placeholder="Cortexai88/fx-bot-logs">
@@ -136,7 +142,7 @@ nav button.on{color:var(--gold2);background:#e8b84a14}
 
 <div id="app" hidden>
   <div class="top"><div class="wrap">
-    <div class="logo">⚡</div>
+    <img class="logo" src="logo.svg" alt="">
     <div class="grow"><h1>FxSignalBot</h1><div class="sub" id="upd">Load ho raha hai…</div></div>
     <span class="pill" id="mode">…</span>
     <button class="icon" id="refresh" aria-label="Refresh">⟳</button>
