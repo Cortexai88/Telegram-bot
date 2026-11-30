@@ -479,8 +479,9 @@ class App:
             self.c_lot.set(f"{rp}% risk", BLUE, "SL ke hisaab se lot", dot=False)
         else:
             self.c_lot.set(f"{env('FIXED_LOT', '0.01')} lot", BLUE,
-                           f"{env('MAX_TPS', '3')} TPs · rules: {self.rules.source}"
-                           + (f" v{self.rules.version}" if self.rules.version else ""), dot=False)
+                           f"rules: {self.rules.source}"
+                           + (f" v{self.rules.version}" if self.rules.version else "")
+                           + f" · sync: {self.sync.status}", dot=False)
 
         dry = env("DRY_RUN", "true").lower() == "true"
         self.mode.configure(text="DRY RUN" if dry else "● LIVE", fg_color=AMBER if dry else RED,

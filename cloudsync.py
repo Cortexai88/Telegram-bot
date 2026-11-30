@@ -39,6 +39,8 @@ class CloudSync:
         self.status = "Off"
         self.last_ok = 0.0
         self._warned = False
+        self.owner = None
+        self._last_problem = ""
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -46,12 +48,36 @@ class CloudSync:
     def _cfg(self):
         repo = (os.getenv("SYNC_REPO") or "").strip().strip("/")
         tok = (os.getenv("SYNC_TOKEN") or "").strip()
-        if repo.startswith("https://github.com/"):
-            repo = repo[len("https://github.com/"):]
-        return (repo, tok) if repo.count("/") == 1 and tok else (None, None)
+        repo = re.sub(r"^(https?://)?(www\.)?github\.com/", "", repo, flags=re.I)
+        repo = re.sub(r"\.git$", "", repo).strip("/")
+        if not repo and not tok:
+            return None, None
+        if not repo or not tok:
+            self._problem("Cloud sync: Settings mein repo aur token dono bharein.")
+            return None, None
+        if "/" not in repo:                   # sirf "fx-bot-logs" likha: owner token se pata karo
+            if not self.owner:
+                try:
+                    self.owner = self._api("GET", "https://api.github.com/user", tok).get("login")
+                except Exception:
+                    self.owner = None
+            if not self.owner:
+                self._problem("Cloud sync: repo poora likhein, e.g. Cortexai88/fx-bot-logs")
+                return None, None
+            repo = f"{self.owner}/{repo}"
+        if repo.count("/") != 1:
+            self._problem(f"Cloud sync: repo naam galat hai ({repo}). Aisa likhein: Cortexai88/fx-bot-logs")
+            return None, None
+        return repo, tok
+
+    def _problem(self, msg):
+        if msg != self._last_problem:
+            log.warning(msg)
+            self._last_problem = msg
+        self.status = "Error"
 
     def enabled(self):
-        return self._cfg()[0] is not None
+        return bool((os.getenv("SYNC_REPO") or "").strip() and (os.getenv("SYNC_TOKEN") or "").strip())
 
     def _loop(self):
         time.sleep(20)
@@ -63,6 +89,7 @@ class CloudSync:
                     if self.status != "ON":
                         log.info("Cloud sync ON: %s (har %s second)", repo, INTERVAL)
                     self.status = "ON"
+                    self._last_problem = ""
                     self.last_ok = time.time()
                     self._warned = False
                 except Exception as e:
@@ -70,7 +97,7 @@ class CloudSync:
                     if not self._warned:
                         log.warning("Cloud sync nahi hua: %s", e)
                         self._warned = True
-            else:
+            elif self.status != "Error":
                 self.status = "Off"
             time.sleep(INTERVAL)
 
