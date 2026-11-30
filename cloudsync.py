@@ -175,7 +175,15 @@ class CloudSync:
             "waiting": list(getattr(t, "waiting", []) or []) if t else [],
             "news_now": (t.news_active() if t else None),
             "news_next": a.news.upcoming() if getattr(a, "news", None) else [],
+            "setups": self._setups(),
+            "market_closed": (t.market_closed() if t else None),
         }
+
+    def _setups(self):
+        from setups import setup_stats
+        t = self.app.engine.trader
+        return setup_stats(getattr(t, "register", None) if t else _load_reg(),
+                           self.app.rules.rules.get("setup_history") or {})
 
     def push_all(self, repo, tok):
         st = self._status()
@@ -273,4 +281,41 @@ class CloudSync:
                 return "bot band hai"
             t.cancel_waiting(str(value))
             return f"{value} waiting se hata diya"
+        if cmd == "close_label":           # ek signal ka trade / pending order band
+            t = e.trader
+            if not t:
+                return "bot band hai"
+            return t.close_label(str(value))
+        if cmd == "close_all":             # bot ke sab trades + pending + waiting band
+            t = e.trader
+            if not t:
+                return "bot band hai"
+            return t.close_all_bot()
+        if cmd == "rules_refresh":
+            a.rules.refresh(force=True)
+            return f"rules v{a.rules.version} load"
+        if cmd == "update":
+            import updater
+            info = updater.check()
+            if not info:
+                return "pehle se latest version hai"
+            ver, url, _ = info
+            log.warning("Web se update: v%s download ho rahi hai, app restart hogi.", ver)
+            ui(e.stop)
+
+            def work():
+                try:
+                    updater.download_and_restart(url)
+                except Exception as ex:
+                    log.error("Web update fail: %s", ex)
+                    ui(e.start)
+            threading.Thread(target=work, daemon=True).start()
+            return f"v{ver} update shuru, 1-2 minute mein app wapas aayegi"
         return f"command samajh nahi aaya: {cmd}"
+
+
+def _load_reg():
+    try:
+        return json.load(open("signals_register.json"))
+    except (OSError, ValueError):
+        return {}

@@ -9,6 +9,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 
 if "--swaptest" in sys.argv:
     # CI check: update wali exe-badli sach mein hoti hai ya nahi
@@ -46,7 +47,9 @@ import bot  # noqa: F401  (.env helpers, config, base folder)
 from bot import ENV_PATH, ensure_env_file, set_env, env, load_cfg, log
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
-from signal_parser import parse, Signal, resolve
+import re
+from signal_parser import parse, Signal, resolve, signal_number, followup_action, detect_setup, is_risky
+from setups import setup_stats
 from mt5_trader import Trader
 from rules import Rules
 import updater
@@ -243,6 +246,27 @@ class BotEngine:
                 aliases = dict(cfg["SIGNAL_ALIASES"])
                 aliases.update(rules.aliases())
                 result = parse(text, aliases)
+                try:
+                    title = (await event.get_chat()).title or ""
+                except Exception:
+                    title = ""
+                chan = rules.label_prefix(title)
+                num = signal_number(text)
+                if not isinstance(result, Signal):
+                    act = followup_action(text)
+                    lb = self.trader.find_label(chan, num) if (act and num) else None
+                    if lb:
+                        self.trader.followup(lb, act, text)
+                        return
+                    if not num and len(text) < 250 and re.search(
+                            r"(DELETE|REMOVE|CANCEL)\s+ALL\s+(THE\s+)?(PENDING\s+)?(LIMITS?|ORDERS?|SIGNALS?)|"
+                            r"ALL\s+(PREVIOUS\s+|OLD\s+)?SIGNALS?\s+(ARE\s+)?INVALID", text.upper()):
+                        n = self.trader.cancel_channel_pending(chan)
+                        log.warning("%s ne sab limits delete kahin: %d signal hataye.", chan, n)
+                        return
+                    if act and num:
+                        log.info("Follow-up #%s (%s) kisi signal se match nahi hua, ignore.", num, act)
+                        return
                 if isinstance(result, Signal):
                     resolve(result, rules.pip_sizes(), rules.zone_entry())
                     log.info("SIGNAL: %s %s %s entry=%s SL=%s TP=%s%s", result.side, result.order_kind,
@@ -253,13 +277,14 @@ class BotEngine:
                         log.warning("Signal skip (rules): %s", why)
                         return
                     rules.taken()
-                    try:
-                        title = (await event.get_chat()).title or ""
-                    except Exception:
-                        title = ""
-                    label = self.trader.next_label(rules.label_prefix(title))
-                    log.info("%s (%s): %s %s", label, title or "?", result.side, result.symbol)
-                    self.trader.open_signal(result, event.id, lot=rules.lot_for(result.symbol), label=label)
+                    label = self.trader.next_label(chan)
+                    setup, acc = detect_setup(text)
+                    meta = {"channel": chan, "num": num, "setup": setup, "setup_acc": acc,
+                            "risky": is_risky(text), "text": text[:300]}
+                    log.info("%s (%s): %s %s%s%s", label, title or "?", result.side, result.symbol,
+                             f" #{num}" if num else "", f" [{setup}]" if setup else "")
+                    self.trader.open_signal(result, event.id, lot=rules.lot_for(result.symbol), label=label,
+                                            meta=meta)
                 elif result:
                     reply_to = event.reply_to_msg_id if event.is_reply else None
                     for cmd in result:
@@ -276,8 +301,10 @@ class BotEngine:
                 try:
                     ex = asyncio.get_running_loop().run_in_executor
                     await ex(None, self.app.news.refresh)
+                    await ex(None, self.trader.check_weekend)
                     await ex(None, self.trader.check_news)
                     await ex(None, self.trader.check_waiting)
+                    await ex(None, self.trader.check_results)
                     if rr.rules.get("cancel_if_tp1_before_entry", True):
                         await ex(None, self.trader.check_missed)
                     be = float(rr.rules.get("breakeven_after_pips") or 0)
@@ -326,8 +353,8 @@ SETTINGS = [  # (key, label, type, hint)
     ("SYNC_TOKEN", "Cloud sync token", "secret", "GitHub fine-grained token"),
 ]
 
-COLS = [("Signal", 95), ("Time", 70), ("Symbol", 85), ("Side", 60), ("Lot", 55), ("Price", 85), ("SL", 85),
-        ("TP", 85), ("Status", 120)]
+COLS = [("Signal", 95), ("Time", 60), ("Symbol", 80), ("Side", 55), ("Lot", 50), ("Price", 80), ("SL", 80),
+        ("TP", 80), ("Setup", 100), ("Status", 120)]
 
 
 def F(size=13, weight="normal"):
@@ -413,7 +440,10 @@ class App:
         self.b_upd = ctk.CTkButton(btns, text="⟳  Update", width=110, height=38, corner_radius=10,
                                    font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
                                    border_width=1, border_color=BORDER, command=self.on_update)
-        for b in (self.b_upd, self.b_set, self.b_stop, self.b_start):
+        self.b_setups = ctk.CTkButton(btns, text="★  Setups", width=110, height=38, corner_radius=10,
+                                      font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
+                                      border_width=1, border_color=BORDER, command=self.setups_dialog)
+        for b in (self.b_upd, self.b_setups, self.b_set, self.b_stop, self.b_start):
             b.pack(side="right", padx=(8, 0))
         self.mode = ctk.CTkLabel(btns, text="", font=F(11, "bold"), corner_radius=12, height=26,
                                  text_color="#111", fg_color=AMBER, width=110)
@@ -422,8 +452,8 @@ class App:
         # Status cards
         cards = ctk.CTkFrame(self.root, fg_color="transparent")
         cards.pack(fill="x", padx=pad)
-        self.c_tg, self.c_mt5 = StatusCard(cards, "Telegram"), StatusCard(cards, "MetaTrader 5")
-        self.c_ch, self.c_lot = StatusCard(cards, "Signal channel"), StatusCard(cards, "Lot / Risk")
+        self.c_tg, self.c_mt5 = StatusCard(cards, "✈  Telegram"), StatusCard(cards, "📈  MetaTrader 5")
+        self.c_ch, self.c_lot = StatusCard(cards, "📣  Signal channel"), StatusCard(cards, "⚖  Lot / Risk")
         for i, c in enumerate((self.c_tg, self.c_mt5, self.c_ch, self.c_lot)):
             cards.grid_columnconfigure(i, weight=1, uniform="c")
             c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0 if i == 3 else 6))
@@ -514,6 +544,12 @@ class App:
             except Exception:
                 rows = []
         self.last_rows = rows
+        if not getattr(self, "_setup_t", 0) or time.time() - self._setup_t > 30:
+            self._setup_t = time.time()
+            try:
+                self._setup_cache = self._setups()
+            except Exception:
+                self._setup_cache = []
         self._render_rows(rows)
         self.root.after(1500, self.refresh)
 
@@ -559,10 +595,53 @@ class App:
                 MUTED if st.startswith("WAITING") else \
                 (GREEN_H if "+" in st else RED_H)
             vals = [(r.get("label") or "-", BLUE), (r["time"], MUTED), (r["symbol"], TEXT), (r["side"], side_c), (r["lot"], TEXT),
-                    (f(r["price"]), TEXT), (f(r["sl"]), RED_H), (f(r["tp"]), GREEN_H), (st, st_c)]
+                    (f(r["price"]), TEXT), (f(r["sl"]), RED_H), (f(r["tp"]), GREEN_H),
+                    (self._setup_txt(r.get("setup"), r.get("label")), AMBER), (st, st_c)]
             for j, (v, c) in enumerate(vals):
-                ctk.CTkLabel(self.rows, text=str(v), font=F(12, "bold" if j in (0, 3, 8) else "normal"),
+                ctk.CTkLabel(self.rows, text=str(v), font=F(12, "bold" if j in (0, 3, 9) else "normal"),
                              text_color=c).grid(row=i, column=j, pady=3)
+
+    def _setups(self):
+        t = self.engine.trader
+        reg = getattr(t, "register", None) if t else None
+        if reg is None:
+            try:
+                import json
+                reg = json.load(open("signals_register.json"))
+            except (OSError, ValueError):
+                reg = {}
+        return setup_stats(reg, self.rules.rules.get("setup_history") or {})
+
+    def _setup_txt(self, setup, label):
+        if not setup or setup == "-":
+            return "-"
+        acc = next((x["acc"] for x in getattr(self, "_setup_cache", []) if x["setup"] == setup), None)
+        return f"{setup} {acc}%" if acc is not None else setup
+
+    def setups_dialog(self):
+        rows = self._setups()
+        d = ctk.CTkToplevel(self.root)
+        d.title("Setups & accuracy")
+        d.geometry("620x460")
+        d.configure(fg_color=BG)
+        d.transient(self.root)
+        ctk.CTkLabel(d, text="Setups & accuracy", font=F(18, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(16, 2))
+        ctk.CTkLabel(d, text="Accuracy = TP / (TP + SL). Channel history + bot ke apne trades. BE alag gina.",
+                     font=F(11), text_color=MUTED).pack(anchor="w", padx=20, pady=(0, 10))
+        box = ctk.CTkScrollableFrame(d, fg_color=CARD, corner_radius=12)
+        box.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        hd = [("Setup", 170), ("Accuracy", 90), ("TP", 50), ("SL", 50), ("BE", 50), ("Signals", 70), ("Channel kehta", 100)]
+        for j, (h, w) in enumerate(hd):
+            box.grid_columnconfigure(j, minsize=w)
+            ctk.CTkLabel(box, text=h, font=F(11, "bold"), text_color=MUTED).grid(row=0, column=j, pady=(6, 8), sticky="w")
+        for i, r in enumerate(rows, 1):
+            acc = r["acc"]
+            c = MUTED if acc is None else GREEN_H if acc >= 80 else AMBER if acc >= 60 else RED_H
+            vals = [(r["setup"], TEXT), ("—" if acc is None else f"{acc}%", c), (r["tp"], GREEN_H), (r["sl"], RED_H),
+                    (r["be"], BLUE), (r["total"], TEXT), (r["says"] or "-", MUTED)]
+            for j, (v, col) in enumerate(vals):
+                ctk.CTkLabel(box, text=str(v), font=F(12, "bold" if j in (0, 1) else "normal"),
+                             text_color=col).grid(row=i, column=j, pady=3, sticky="w")
 
     # ---------- update + rules (background) ----------
     def bg_checks(self):

@@ -1,5 +1,5 @@
 {
-  "version": "9",
+  "version": "10",
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -37,5 +37,87 @@
     "DOLLAR": "DFC",
     "E CLASS": "ECLASS",
     "ECLASS": "ECLASS"
+  },
+  "miss_pips_by_channel": {
+    "DFC": 6,
+    "ECLASS": 10
+  },
+  "weekend_rule": true,
+  "friday_close_utc": "20:00",
+  "monday_open_utc": "02:00",
+  "risky_lot_factor": 1,
+  "setup_history": {
+    "H4 filter": {
+      "tp": 5,
+      "sl": 0,
+      "be": 3,
+      "other": 3,
+      "total": 23,
+      "says": ""
+    },
+    "M30 setup": {
+      "tp": 3,
+      "sl": 1,
+      "be": 0,
+      "other": 0,
+      "total": 9,
+      "says": ""
+    },
+    "DFC (no name)": {
+      "tp": 37,
+      "sl": 1,
+      "be": 12,
+      "other": 9,
+      "total": 126,
+      "says": "95%"
+    },
+    "H1 setup": {
+      "tp": 1,
+      "sl": 0,
+      "be": 0,
+      "other": 0,
+      "total": 3,
+      "says": ""
+    },
+    "H4 setup": {
+      "tp": 3,
+      "sl": 0,
+      "be": 3,
+      "other": 1,
+      "total": 16,
+      "says": ""
+    },
+    "Flow Reversal": {
+      "tp": 0,
+      "sl": 0,
+      "be": 0,
+      "other": 0,
+      "total": 4,
+      "says": ""
+    },
+    "H4 2nd setup": {
+      "tp": 1,
+      "sl": 0,
+      "be": 0,
+      "other": 0,
+      "total": 2,
+      "says": ""
+    },
+    "Precise zone": {
+      "tp": 0,
+      "sl": 0,
+      "be": 2,
+      "other": 0,
+      "total": 5,
+      "says": ""
+    },
+    "ECLASS (no name)": {
+      "tp": 11,
+      "sl": 0,
+      "be": 1,
+      "other": 1,
+      "total": 30,
+      "says": ""
+    }
   }
 }

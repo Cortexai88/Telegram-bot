@@ -46,6 +46,12 @@ DEFAULT_RULES = {
     "news_impact": ["High"],
     "news_open_positions": "keep", # keep / close / breakeven
     "channel_labels": {},         # channel naam ka hissa -> label, e.g. {"DOLLAR": "DFC", "E CLASS": "ECLASS"}
+    "miss_pips_by_channel": {},   # e.g. {"DFC": 6, "ECLASS": 10}; na ho to miss_near_pips
+    "weekend_rule": True,         # Friday close par sab limits delete, Monday open tak naye orders WAITING
+    "friday_close_utc": "20:00",
+    "monday_open_utc": "02:00",
+    "risky_lot_factor": 1,        # channel "risky / small lot" kahe to lot x yeh (1 = band)
+    "setup_history": {},          # channel history se setup-wise TP/SL/BE (accuracy ke liye)
 }
 
 

@@ -201,3 +201,61 @@ def resolve(sig, pip_overrides=None, zone_entry="middle"):
     if sig.tp_pips and sig.entry:
         sig.tps = sig.tps + [round(sig.entry + sgn * p * pip, 5) for p in sig.tp_pips]
     return sig
+
+
+# ---------------- channel follow-ups (signal number se) ----------------
+def signal_number(text: str) -> Optional[str]:
+    """'XAUUSD: 40 (1)' -> '40', '#95 GOLD' / 'GOLD #77' / '#23GOLD' -> '95' / '77' / '23'."""
+    t = text.upper()
+    m = re.search(r"XAUUSD\s*:\s*(\d{1,4})\b", t)
+    if m:
+        return str(int(m.group(1)))
+    m = re.search(r"#\s*(\d{1,4})(?!\d)", t)
+    if m:
+        return str(int(m.group(1)))
+    return None
+
+
+def followup_action(text: str) -> Optional[str]:
+    """Signal number wale follow-up message ka matlab:
+    INVALID  = limits delete / signal invalid / don't enter
+    EXIT_BE  = trade breakeven par band karo
+    BE       = SL breakeven par karo
+    None     = TP report, 'still valid', ya kuch aur (kuch nahi karna)"""
+    t = text.upper()
+    if re.search(r"STILL\s+VALID", t):
+        return None
+    if re.search(r"\bINVALID\b|DELETE\s+(THE\s+|ALL\s+|BUYING\s+|SELLING\s+|BUY\s+|SELL\s+)?LIMITS?|"
+                 r"REMOVE\s+(THE\s+)?LIMITS?|DON.?T\s+ENTER|IGNORE\s+THIS", t):
+        return "INVALID"
+    if re.search(r"\b(EXIT|CLOSE)\b[^\n]{0,40}\b(BREAK\s*EVEN|BREAKEVEN|BE)\b", t):
+        return "EXIT_BE"
+    if re.search(r"\bPUT\s+BREAK\s*EVEN|\bBREAK\s*EVEN\s+(ON|AT)\b|\bSL\s+(MOVE\s+)?TO\s+(BE|ENTRY)\b|"
+                 r"KO\s+BREAKEVEN|BREAKEVEN\s+KREN", t):
+        return "BE"
+    return None
+
+
+# ---------------- setup name (har signal ka setup) ----------------
+SETUP_PATTERNS = [
+    (r"PDC\s*3", "PDC 3"), (r"FLOW\s+REVERSAL|\bFR\s+SETUP", "Flow Reversal"), (r"H4\s+2ND\s+SETUP", "H4 2nd setup"),
+    (r"FILTER\s+FROM\s+H4|H4\s+FILTER", "H4 filter"), (r"\bH4\s+SETUP", "H4 setup"), (r"\bH1\s+SETUP", "H1 setup"),
+    (r"\bM30\s+SETUP", "M30 setup"), (r"\bM15\s+SETUP", "M15 setup"), (r"PRECISE\s+ZONE", "Precise zone"),
+    (r"SNIPER", "Sniper"), (r"ENGULFING", "Engulfing"),
+]
+
+
+def detect_setup(text: str):
+    """Signal text se (setup name, channel ki batayi accuracy). Naam na mile to ('', '')."""
+    u = text.upper()
+    name = next((n for p, n in SETUP_PATTERNS if re.search(p, u)), "")
+    if not name:   # "H2 setup", "D1 setup" jaisa koi naya timeframe setup
+        m = re.search(r"\b([MHDW]\d{1,2})\s+SETUP\b", u)
+        if m:
+            name = m.group(1) + " setup"
+    acc = re.search(r"ACCURACY\s*[:\-]?\s*(\d{2,3})\s*%", u)
+    return name, (acc.group(1) + "%" if acc else "")
+
+
+def is_risky(text: str) -> bool:
+    return bool(re.search(r"\bRISKY\b|SMALL\s+LOTS?|LOW\s+LOTS?|HIGH\s+RISK", text.upper()))
