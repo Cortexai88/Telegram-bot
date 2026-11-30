@@ -1,0 +1,743 @@
+"""
+FxSignalBot - window wala version (CustomTkinter dark UI, halka: 1GB RAM VPS ke liye theek).
+Status cards, aaj ke trades, log, Start / Stop / Settings.
+"""
+import asyncio
+import logging
+import os
+import queue
+import subprocess
+import sys
+import threading
+
+import customtkinter as ctk
+
+import bot  # noqa: F401  (.env helpers, config, base folder)
+from bot import ENV_PATH, ensure_env_file, set_env, env, load_cfg, log
+from dotenv import load_dotenv
+from telethon import TelegramClient, events
+from signal_parser import parse, Signal
+from mt5_trader import Trader
+from rules import Rules
+import updater
+from version import VERSION
+
+# ---------- Theme ----------
+BG = "#0d1117"
+CARD = "#161b22"
+CARD2 = "#1c2230"
+BORDER = "#262d3a"
+TEXT = "#e6edf3"
+MUTED = "#8b949e"
+GREEN = "#2ea043"
+GREEN_H = "#3fb950"
+RED = "#da3633"
+RED_H = "#f85149"
+AMBER = "#d29922"
+BLUE = "#388bfd"
+GREY = "#6e7681"
+FONT = "Segoe UI"
+MONO = "Consolas"
+
+ctk.set_appearance_mode("dark")
+RETRY_SECONDS = 30
+
+
+class QueueLog(logging.Handler):
+    def __init__(self, q):
+        super().__init__()
+        self.q = q
+        self.setFormatter(logging.Formatter("%(asctime)s  %(message)s", "%H:%M:%S"))
+
+    def emit(self, record):
+        self.q.put((record.levelno, self.format(record)))
+
+
+class BotEngine:
+    """Telegram + MT5 ko alag thread mein chalata hai, taake window atke nahi."""
+
+    def __init__(self, app):
+        self.app = app
+        self.loop = None
+        self.client = None
+        self.trader = None
+        self.thread = None
+        self.running = False
+        self.tg_status = "Band"
+        self.channel_names = "-"
+
+    # GUI thread se jawab mangwane ke liye (phone, OTP, channel chunna)
+    def ask_gui(self, fn):
+        box, done = {}, threading.Event()
+
+        def run():
+            try:
+                box["v"] = fn()
+            finally:
+                done.set()
+        self.app.root.after(0, run)
+        done.wait()
+        if box.get("v") in (None, ""):
+            raise SystemExit("Login cancel kar diya gaya.")
+        return box["v"]
+
+    def start(self):
+        if self.running or (self.thread and self.thread.is_alive()):
+            return
+        self.running = True
+        self.thread = threading.Thread(target=self._thread_main, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.running = False
+        loop, client = self.loop, self.client
+        if loop and client and loop.is_running():
+            asyncio.run_coroutine_threadsafe(client.disconnect(), loop)
+
+    def restart(self):
+        """Stop karo, thread khatam hone ka intezar, phir Start."""
+        self.stop()
+
+        def wait_then_start():
+            if self.thread:
+                self.thread.join(timeout=20)
+            self.app.root.after(0, self.start)
+        threading.Thread(target=wait_then_start, daemon=True).start()
+
+    def _thread_main(self):
+        # Is thread ka apna EK event loop, jo bot band hone tak chalta hai.
+        self.loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(self.loop)
+        try:
+            while self.running:
+                try:
+                    self.loop.run_until_complete(self._run())
+                except SystemExit as e:
+                    log.error("Ruk gaya: %s", e)
+                    self.running = False
+                    self.app.root.after(0, lambda m=str(e): self.app.info("Bot ruk gaya", m))
+                except Exception:
+                    log.exception("Error aaya, 30 second baad dobara koshish")
+                finally:
+                    self.tg_status = "Band"
+                    self._cleanup()
+                if self.running:
+                    log.info("Telegram connection toot gaya, 30 second baad dobara connect...")
+                for _ in range(RETRY_SECONDS):  # ruk kar dobara (agar Stop nahi dabaya)
+                    if not self.running:
+                        break
+                    threading.Event().wait(1)
+        finally:
+            self._cleanup()
+            try:
+                self.loop.run_until_complete(self.loop.shutdown_asyncgens())
+            except Exception:
+                pass
+            self.loop.close()
+            self.loop = None
+            log.info("Bot band.")
+
+    def _cleanup(self):
+        """Purana Telegram client poori tarah band karo, taake us ke background kaam
+        band loop par na chalein ("Event loop is closed" error isi se aata tha)."""
+        client, self.client = self.client, None
+        if client is not None:
+            try:
+                self.loop.run_until_complete(asyncio.wait_for(client.disconnect(), 10))
+            except Exception:
+                pass
+        pending = [t for t in asyncio.all_tasks(self.loop) if not t.done()]
+        for t in pending:
+            t.cancel()
+        if pending:
+            try:
+                self.loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            except Exception:
+                pass
+        if self.trader:
+            self.trader.shutdown()
+
+    async def _run(self):
+        ensure_env_file()
+        load_dotenv(ENV_PATH, override=True)
+        if not env("TG_API_ID").isdigit() or not env("TG_API_HASH"):
+            raise SystemExit("Settings mein pehle Telegram API ID aur API Hash bharein.")
+        cfg = load_cfg()
+        self.tg_status = "MT5 se connect ho raha hai..."
+        self.trader = Trader(cfg)
+        self.tg_status = "Telegram se connect ho raha hai..."
+        self.client = TelegramClient("tg_session", int(env("TG_API_ID")), env("TG_API_HASH"))
+        await self.client.start(
+            phone=lambda: self.ask_gui(lambda: self.app.ask_text(
+                "Telegram login", "Apna Telegram phone number\n(country code ke saath, e.g. +923001234567)")),
+            code_callback=lambda: self.ask_gui(lambda: self.app.ask_text(
+                "Telegram login", "Telegram app mein aaya hua code likhein")),
+            password=lambda: self.ask_gui(lambda: self.app.ask_text(
+                "Telegram login", "Aapka Telegram 2-step verification password", secret=True)),
+        )
+        if not env("TG_CHANNELS"):
+            dialogs = [d async for d in self.client.iter_dialogs() if d.is_channel or d.is_group]
+            prev = self.app.prev_channels
+            try:
+                chosen = self.ask_gui(lambda: self.app.pick_channel_dialog(dialogs, prev))
+                set_env("TG_CHANNELS", ",".join(str(d.id) for d in chosen))
+            except SystemExit:
+                if not prev:
+                    raise
+                set_env("TG_CHANNELS", ",".join(prev))   # cancel: purane channels wapas
+
+        channels = [c.strip() for c in env("TG_CHANNELS").split(",") if c.strip()]
+        chats = [int(c) if c.lstrip("-").isdigit() else c for c in channels]
+        names = []
+        for c in chats:
+            try:
+                names.append((await self.client.get_entity(c)).title)
+            except Exception:
+                names.append(str(c))
+        self.channel_names = ", ".join(names)
+
+        @self.client.on(events.NewMessage(chats=chats))
+        async def on_msg(event):
+            text = event.raw_text or ""
+            if not text.strip():
+                return
+            log.info("Message: %s", text.replace("\n", " | ")[:150])
+            try:
+                rules = self.app.rules
+                await asyncio.get_running_loop().run_in_executor(None, rules.refresh)
+                aliases = dict(cfg["SIGNAL_ALIASES"])
+                aliases.update(rules.aliases())
+                result = parse(text, aliases)
+                if isinstance(result, Signal):
+                    log.info("SIGNAL: %s %s entry=%s SL=%s TP=%s", result.side, result.symbol,
+                             result.entry, result.sl, result.tps)
+                    ok, why = rules.check(result, text)
+                    if not ok:
+                        log.warning("Signal skip (rules): %s", why)
+                        return
+                    rules.taken()
+                    self.trader.open_signal(result, event.id, lot=rules.lot_for(result.symbol))
+                elif result:
+                    reply_to = event.reply_to_msg_id if event.is_reply else None
+                    for cmd in result:
+                        self.trader.handle_command(cmd, reply_to)
+                else:
+                    log.info("Signal nahi hai, ignore.")
+            except Exception:
+                log.exception("Message process karte waqt error")
+
+        self.tg_status = "Connected"
+        log.info("Bot chal raha hai. Channel: %s | DRY_RUN=%s", self.channel_names, cfg["DRY_RUN"])
+        await self.client.run_until_disconnected()
+
+
+DEFAULTS = {"DRY_RUN": "true", "REQUIRE_SL": "true", "FIXED_LOT": "0.01", "RISK_PERCENT": "0", "MAX_TPS": "3"}
+
+SETTINGS = [  # (key, label, type, hint)
+    ("TG_API_ID", "Telegram API ID", "text", "my.telegram.org se"),
+    ("TG_API_HASH", "Telegram API Hash", "secret", ""),
+    ("FIXED_LOT", "Lot size (har signal)", "text", "e.g. 0.01"),
+    ("RISK_PERCENT", "Risk %", "text", "0 = upar wala fixed lot"),
+    ("MAX_TPS", "Kitne TPs par trade", "text", "Har TP ka alag trade"),
+    ("SYMBOL_SUFFIX", "Symbol suffix", "text", "XAUUSD ke liye khaali"),
+    ("DRY_RUN", "DRY RUN (test mode)", "bool", "ON = koi asal order nahi"),
+    ("REQUIRE_SL", "Bina SL wala signal skip", "bool", ""),
+]
+
+COLS = [("Time", 80), ("Symbol", 95), ("Side", 70), ("Lot", 60), ("Price", 95), ("SL", 95), ("TP", 95), ("Status", 120)]
+
+
+def F(size=13, weight="normal"):
+    return ctk.CTkFont(family=FONT, size=size, weight=weight)
+
+
+class StatusCard(ctk.CTkFrame):
+    def __init__(self, master, title):
+        super().__init__(master, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+        ctk.CTkLabel(self, text=title.upper(), font=F(11, "bold"), text_color=MUTED).pack(
+            anchor="w", padx=16, pady=(14, 2))
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(anchor="w", padx=16, fill="x")
+        self.dot = ctk.CTkLabel(row, text="●", font=F(16), text_color=GREY, width=18)
+        self.dot.pack(side="left")
+        self.value = ctk.CTkLabel(row, text="-", font=F(15, "bold"), text_color=TEXT, anchor="w")
+        self.value.pack(side="left", padx=(4, 0))
+        self.sub = ctk.CTkLabel(self, text="", font=F(11), text_color=MUTED, anchor="w")
+        self.sub.pack(anchor="w", padx=16, pady=(0, 14))
+
+    def set(self, value, color=None, sub="", dot=True):
+        self.value.configure(text=value)
+        self.dot.configure(text_color=color or GREY)
+        if dot and not self.dot.winfo_ismapped():
+            self.dot.pack(side="left", before=self.value)
+        elif not dot and self.dot.winfo_ismapped():
+            self.dot.pack_forget()
+        self.sub.configure(text=sub)
+
+
+class App:
+    def __init__(self):
+        self.root = ctk.CTk(fg_color=BG)
+        self.root.title("FxSignalBot  ·  Telegram → MT5")
+        self.root.geometry("1000x680")
+        self.root.minsize(880, 600)
+        self.logq = queue.Queue()
+        logging.getLogger().addHandler(QueueLog(self.logq))
+        self.engine = BotEngine(self)
+        self.rules = Rules()
+        self.prev_channels = []
+        self.update_info = None
+        self._rows_sig = None
+        ensure_env_file()
+        load_dotenv(ENV_PATH, override=True)
+        self._build()
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.root.after(300, self.refresh)
+        self.root.after(3000, self.bg_checks)
+        # Settings poori hon to window khulte hi bot khud start (PC/VPS restart ke baad kaam aata hai)
+        if env("AUTO_START", "true").lower() == "true" and env("TG_API_ID").isdigit() \
+                and env("TG_API_HASH") and env("TG_CHANNELS") and os.path.exists("tg_session.session"):
+            self.root.after(1000, self.engine.start)
+
+    # ---------- layout ----------
+    def _build(self):
+        pad = 22
+        # Header
+        head = ctk.CTkFrame(self.root, fg_color="transparent")
+        head.pack(fill="x", padx=pad, pady=(18, 10))
+        logo = ctk.CTkLabel(head, text="⚡", font=F(26), text_color=BLUE, width=40)
+        logo.pack(side="left")
+        tt = ctk.CTkFrame(head, fg_color="transparent")
+        tt.pack(side="left", padx=(6, 0))
+        ctk.CTkLabel(tt, text="FxSignalBot", font=F(22, "bold"), text_color=TEXT).pack(anchor="w")
+        self.sub = ctk.CTkLabel(tt, text=f"Telegram signals  →  MetaTrader 5   ·   v{VERSION}", font=F(12),
+                                text_color=MUTED)
+        self.sub.pack(anchor="w")
+
+        btns = ctk.CTkFrame(head, fg_color="transparent")
+        btns.pack(side="right")
+        self.b_set = ctk.CTkButton(btns, text="⚙  Settings", width=120, height=38, corner_radius=10,
+                                   font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
+                                   border_width=1, border_color=BORDER, command=self.settings_dialog)
+        self.b_stop = ctk.CTkButton(btns, text="■  Stop", width=110, height=38, corner_radius=10,
+                                    font=F(13, "bold"), fg_color=RED, hover_color=RED_H, command=self.on_stop)
+        self.b_start = ctk.CTkButton(btns, text="▶  Start", width=110, height=38, corner_radius=10,
+                                     font=F(13, "bold"), fg_color=GREEN, hover_color=GREEN_H, command=self.on_start)
+        self.b_upd = ctk.CTkButton(btns, text="⟳  Update", width=110, height=38, corner_radius=10,
+                                   font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
+                                   border_width=1, border_color=BORDER, command=self.on_update)
+        for b in (self.b_upd, self.b_set, self.b_stop, self.b_start):
+            b.pack(side="right", padx=(8, 0))
+        self.mode = ctk.CTkLabel(btns, text="", font=F(11, "bold"), corner_radius=12, height=26,
+                                 text_color="#111", fg_color=AMBER, width=110)
+        self.mode.pack(side="right", padx=(0, 10))
+
+        # Status cards
+        cards = ctk.CTkFrame(self.root, fg_color="transparent")
+        cards.pack(fill="x", padx=pad)
+        self.c_tg, self.c_mt5 = StatusCard(cards, "Telegram"), StatusCard(cards, "MetaTrader 5")
+        self.c_ch, self.c_lot = StatusCard(cards, "Signal channel"), StatusCard(cards, "Lot / Risk")
+        for i, c in enumerate((self.c_tg, self.c_mt5, self.c_ch, self.c_lot)):
+            cards.grid_columnconfigure(i, weight=1, uniform="c")
+            c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 6, 0 if i == 3 else 6))
+
+        # Trades
+        tr = ctk.CTkFrame(self.root, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+        tr.pack(fill="both", expand=True, padx=pad, pady=(14, 0))
+        th = ctk.CTkFrame(tr, fg_color="transparent")
+        th.pack(fill="x", padx=16, pady=(12, 6))
+        ctk.CTkLabel(th, text="Aaj ke trades", font=F(15, "bold"), text_color=TEXT).pack(side="left")
+        self.stats = ctk.CTkLabel(th, text="", font=F(12), text_color=MUTED)
+        self.stats.pack(side="right")
+        hdr = ctk.CTkFrame(tr, fg_color=CARD2, corner_radius=8, height=32)
+        hdr.pack(fill="x", padx=(12, 28))
+        for i, (name, w) in enumerate(COLS):
+            hdr.grid_columnconfigure(i, weight=1, minsize=w)
+            ctk.CTkLabel(hdr, text=name, font=F(11, "bold"), text_color=MUTED).grid(row=0, column=i, pady=6)
+        self.rows = ctk.CTkScrollableFrame(tr, fg_color="transparent", height=170)
+        self.rows.pack(fill="both", expand=True, padx=6, pady=(2, 10))
+        for i, (_, w) in enumerate(COLS):
+            self.rows.grid_columnconfigure(i, weight=1, minsize=w)
+
+        # Log
+        lg = ctk.CTkFrame(self.root, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+        lg.pack(fill="x", padx=pad, pady=(14, pad))
+        ctk.CTkLabel(lg, text="Activity log", font=F(15, "bold"), text_color=TEXT).pack(anchor="w", padx=16, pady=(12, 4))
+        self.logbox = ctk.CTkTextbox(lg, height=130, font=ctk.CTkFont(family=MONO, size=12),
+                                     fg_color=BG, text_color="#c9d1d9", corner_radius=10, wrap="word")
+        self.logbox.pack(fill="x", padx=12, pady=(0, 12))
+        tb = self.logbox._textbox
+        tb.tag_config("err", foreground=RED_H)
+        tb.tag_config("warn", foreground=AMBER)
+        tb.tag_config("ok", foreground=GREEN_H)
+        self.logbox.configure(state="disabled")
+
+    # ---------- periodic refresh ----------
+    def refresh(self):
+        self._drain_log()
+        e, t = self.engine, self.engine.trader
+        tg = e.tg_status
+        if tg == "Connected":
+            self.c_tg.set("Connected", GREEN, "Signals sun raha hai")
+        elif tg == "Band":
+            self.c_tg.set("Band", GREY, "Start dabayein")
+        else:
+            self.c_tg.set("Connecting…", AMBER, tg)
+
+        if t and t.connected:
+            self.c_mt5.set("Connected", GREEN, t.account_text)
+        elif t and t.dry:
+            self.c_mt5.set("Test mode", AMBER, "DRY RUN: MT5 ke bagair")
+        else:
+            self.c_mt5.set("Band", GREY, "")
+
+        n = len([c for c in env("TG_CHANNELS").split(",") if c.strip()])
+        if e.running and e.channel_names != "-":
+            names = [x.strip() for x in e.channel_names.split(",")]
+            ch = names[0] if len(names[0]) < 22 else names[0][:20] + "…"
+            if len(names) > 1:
+                ch += f"  +{len(names) - 1}"
+            self.c_ch.set(ch, BLUE, f"{len(names)} channel(s) ke signals par trade")
+        else:
+            self.c_ch.set(f"{n} channel chune hue" if n else "Chuna nahi gaya", GREY,
+                          "Settings > Channels add / remove")
+        rp = float(env("RISK_PERCENT", "0") or 0)
+        if rp > 0:
+            self.c_lot.set(f"{rp}% risk", BLUE, "SL ke hisaab se lot", dot=False)
+        else:
+            self.c_lot.set(f"{env('FIXED_LOT', '0.01')} lot", BLUE,
+                           f"{env('MAX_TPS', '3')} TPs · rules: {self.rules.source}"
+                           + (f" v{self.rules.version}" if self.rules.version else ""), dot=False)
+
+        dry = env("DRY_RUN", "true").lower() == "true"
+        self.mode.configure(text="DRY RUN" if dry else "● LIVE", fg_color=AMBER if dry else RED,
+                            text_color="#111" if dry else "#fff")
+        self.b_start.configure(state="disabled" if e.running else "normal",
+                               fg_color=GREEN if not e.running else "#1f3d29")
+        self.b_stop.configure(state="normal" if e.running else "disabled",
+                              fg_color=RED if e.running else "#3d1f1f")
+
+        if self.update_info and self.b_upd.cget("state") != "disabled":
+            self.b_upd.configure(text=f"⟳  v{self.update_info[0]}", fg_color=BLUE, hover_color="#58a6ff")
+        rows = []
+        if t:
+            try:
+                rows = t.today_trades()
+            except Exception:
+                rows = []
+        self._render_rows(rows)
+        self.root.after(1500, self.refresh)
+
+    def _drain_log(self):
+        if self.logq.empty():
+            return
+        self.logbox.configure(state="normal")
+        while not self.logq.empty():
+            lvl, line = self.logq.get_nowait()
+            tag = "err" if lvl >= logging.ERROR else "warn" if lvl >= logging.WARNING else \
+                ("ok" if ("SIGNAL" in line or "Order OK" in line or "Connected" in line or "chal raha" in line) else "")
+            self.logbox.insert("end", line + "\n", tag)
+        if int(self.logbox.index("end").split(".")[0]) > 600:
+            self.logbox.delete("1.0", "150.0")
+        self.logbox.see("end")
+        self.logbox.configure(state="disabled")
+
+    def _render_rows(self, rows):
+        sig = tuple(tuple(r.values()) for r in rows)
+        if sig == self._rows_sig:
+            return
+        self._rows_sig = sig
+        for w in self.rows.winfo_children():
+            w.destroy()
+        n_open = sum(1 for r in rows if r["status"] == "OPEN")
+        pnl = 0.0
+        for r in rows:
+            if r["status"].startswith("CLOSED"):
+                try:
+                    pnl += float(r["status"].split()[1])
+                except (IndexError, ValueError):
+                    pass
+        self.stats.configure(text=f"{len(rows)} trades  ·  {n_open} open  ·  P/L {pnl:+.2f}")
+        if not rows:
+            ctk.CTkLabel(self.rows, text="Abhi koi trade nahi. Signal aate hi yahan dikhega.",
+                         font=F(12), text_color=MUTED).grid(row=0, column=0, columnspan=len(COLS), pady=30)
+            return
+        f = lambda v: "-" if v is None else v
+        for i, r in enumerate(reversed(rows)):
+            side_c = GREEN_H if r["side"] == "BUY" else RED_H
+            st = r["status"]
+            st_c = AMBER if st == "DRY RUN" else BLUE if st == "OPEN" else RED_H if st == "FAIL" else \
+                (GREEN_H if "+" in st else RED_H)
+            vals = [(r["time"], MUTED), (r["symbol"], TEXT), (r["side"], side_c), (r["lot"], TEXT),
+                    (f(r["price"]), TEXT), (f(r["sl"]), RED_H), (f(r["tp"]), GREEN_H), (st, st_c)]
+            for j, (v, c) in enumerate(vals):
+                ctk.CTkLabel(self.rows, text=str(v), font=F(12, "bold" if j in (2, 7) else "normal"),
+                             text_color=c).grid(row=i, column=j, pady=3)
+
+    # ---------- update + rules (background) ----------
+    def bg_checks(self):
+        def work():
+            self.rules.refresh(force=True)
+            try:
+                self.update_info = updater.check()
+            except Exception as e:
+                log.warning("Update check nahi hua: %s", e)
+            if self.update_info:
+                log.info("Nayi version v%s available hai. 'Update' button dabayein.", self.update_info[0])
+        threading.Thread(target=work, daemon=True).start()
+        self.root.after(6 * 3600 * 1000, self.bg_checks)    # har 6 ghante
+
+    def on_update(self):
+        def work():
+            try:
+                info = updater.check()
+            except Exception as e:
+                self.root.after(0, lambda: self.info("Update", f"Update check nahi ho saka: {e}"))
+                return
+            self.rules.refresh(force=True)
+            if not info:
+                self.root.after(0, lambda: self.info(
+                    "Update", f"Aap ke paas latest version (v{VERSION}) hai.\nSignal rules bhi refresh ho gaye."))
+                return
+            ver, url, notes = info
+            self.root.after(0, lambda: self._confirm_update(ver, url, notes))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _confirm_update(self, ver, url, notes):
+        if not self.confirm(f"Nayi version v{ver}", (notes or "Fixes aur improvements.")
+                            + "\n\nAbhi update karein? Bot 1 minute ke liye band hoga.", yes_text="Update karo"):
+            return
+        self.engine.stop()
+        log.info("v%s download ho rahi hai...", ver)
+        self.b_upd.configure(text="Downloading…", state="disabled")
+
+        def work():
+            try:
+                updater.download_and_restart(url, progress=lambda p: self.root.after(
+                    0, lambda: self.b_upd.configure(text=f"{int(p * 100)}%")))
+            except Exception as e:
+                self.root.after(0, lambda: (self.b_upd.configure(text="⟳  Update", state="normal"),
+                                            self.info("Update fail", str(e))))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---------- channels ----------
+    def change_channels(self):
+        """Channels ki list dikhao (pehle wale ticked), save karo aur bot restart."""
+        self.prev_channels = [c.strip() for c in env("TG_CHANNELS").split(",") if c.strip()]
+        e = self.engine
+        if not (e.running and e.client and e.loop and e.tg_status == "Connected"):
+            # Bot band hai: channels khaali karke Start, to login ke baad list khud aayegi
+            set_env("TG_CHANNELS", "")
+            if e.running:
+                self.engine.restart()
+            else:
+                self.on_start()
+            return
+
+        async def fetch():
+            return [dl async for dl in e.client.iter_dialogs() if dl.is_channel or dl.is_group]
+
+        def work():
+            try:
+                dialogs = asyncio.run_coroutine_threadsafe(fetch(), e.loop).result(60)
+            except Exception as ex:
+                self.root.after(0, lambda: self.info("Channels", f"Channels ki list nahi aayi: {ex}"))
+                return
+            self.root.after(0, lambda: self._save_channels(dialogs))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _save_channels(self, dialogs):
+        chosen = self.pick_channel_dialog(dialogs, self.prev_channels)
+        if not chosen:
+            return
+        set_env("TG_CHANNELS", ",".join(str(dl.id) for dl in chosen))
+        log.info("Channels save hue: %s", ", ".join(dl.name for dl in chosen))
+        self.engine.restart()
+
+    # ---------- buttons ----------
+    def on_start(self):
+        load_dotenv(ENV_PATH, override=True)
+        if not env("TG_API_ID").isdigit() or not env("TG_API_HASH"):
+            self.info("Settings chahiye", "Pehle Settings mein Telegram API ID aur API Hash bharein.")
+            self.settings_dialog()
+            return
+        self.engine.start()
+
+    def on_stop(self):
+        self.engine.stop()
+
+    def on_close(self):
+        if self.engine.running and not self.confirm(
+                "Band karein?", "Bot chal raha hai. Band karne se naye signals par trade nahi lagega."):
+            return
+        self.engine.stop()
+        self.root.after(500, self.root.destroy)
+
+    # ---------- dialogs ----------
+    def _dialog(self, title, w=420, h=200):
+        d = ctk.CTkToplevel(self.root, fg_color=BG)
+        d.title(title)
+        d.geometry(f"{w}x{h}+{self.root.winfo_x() + 120}+{self.root.winfo_y() + 90}")
+        d.resizable(False, False)
+        d.transient(self.root)
+        d.after(150, lambda: (d.lift(), d.focus_force()))
+        return d
+
+    def info(self, title, msg):
+        d = self._dialog(title, 420, 180)
+        ctk.CTkLabel(d, text=title, font=F(16, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(18, 6))
+        ctk.CTkLabel(d, text=msg, font=F(13), text_color=MUTED, wraplength=380, justify="left").pack(anchor="w", padx=20)
+        ctk.CTkButton(d, text="OK", width=90, corner_radius=10, fg_color=BLUE, command=d.destroy).pack(
+            side="bottom", anchor="e", padx=20, pady=16)
+
+    def confirm(self, title, msg, yes_text="Haan, band karo"):
+        d = self._dialog(title, 420, 190)
+        out = {"v": False}
+        ctk.CTkLabel(d, text=title, font=F(16, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(18, 6))
+        ctk.CTkLabel(d, text=msg, font=F(13), text_color=MUTED, wraplength=380, justify="left").pack(anchor="w", padx=20)
+        b = ctk.CTkFrame(d, fg_color="transparent")
+        b.pack(side="bottom", anchor="e", padx=20, pady=16)
+
+        def yes():
+            out["v"] = True
+            d.destroy()
+        ctk.CTkButton(b, text="Nahi", width=90, corner_radius=10, fg_color=CARD2, hover_color=BORDER,
+                      command=d.destroy).pack(side="left", padx=4)
+        ctk.CTkButton(b, text=yes_text, width=130, corner_radius=10, fg_color=RED, hover_color=RED_H,
+                      command=yes).pack(side="left", padx=4)
+        d.after(200, d.grab_set)
+        self.root.wait_window(d)
+        return out["v"]
+
+    def ask_text(self, title, prompt, secret=False):
+        d = self._dialog(title, 440, 220)
+        out = {}
+        ctk.CTkLabel(d, text=title, font=F(16, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(18, 4))
+        ctk.CTkLabel(d, text=prompt, font=F(13), text_color=MUTED, justify="left").pack(anchor="w", padx=20)
+        e = ctk.CTkEntry(d, height=38, corner_radius=10, show="•" if secret else "", font=F(14),
+                         fg_color=CARD, border_color=BORDER)
+        e.pack(fill="x", padx=20, pady=12)
+
+        def ok(*_):
+            out["v"] = e.get().strip()
+            d.destroy()
+        e.bind("<Return>", ok)
+        ctk.CTkButton(d, text="Aage", width=100, corner_radius=10, fg_color=BLUE, command=ok).pack(
+            anchor="e", padx=20)
+        d.after(250, lambda: (d.grab_set(), e.focus_set()))
+        self.root.wait_window(d)
+        return out.get("v")
+
+    def settings_dialog(self):
+        load_dotenv(ENV_PATH, override=True)
+        d = self._dialog("Settings", 560, 600)
+        ctk.CTkLabel(d, text="Settings", font=F(20, "bold"), text_color=TEXT).pack(anchor="w", padx=24, pady=(20, 2))
+        ctk.CTkLabel(d, text="Yeh sab isi computer ki .env file mein save hota hai.", font=F(12),
+                     text_color=MUTED).pack(anchor="w", padx=24, pady=(0, 10))
+        body = ctk.CTkFrame(d, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+        body.pack(fill="x", padx=20)
+        body.grid_columnconfigure(1, weight=1)
+        vars_ = {}
+        for i, (k, label, typ, hint) in enumerate(SETTINGS):
+            lf = ctk.CTkFrame(body, fg_color="transparent")
+            lf.grid(row=i, column=0, sticky="w", padx=(16, 10), pady=7)
+            ctk.CTkLabel(lf, text=label, font=F(13, "bold"), text_color=TEXT, height=18).pack(anchor="w")
+            if hint:
+                ctk.CTkLabel(lf, text=hint, font=F(11), text_color=MUTED, height=14).pack(anchor="w")
+            if typ == "bool":
+                v = ctk.BooleanVar(value=env(k, DEFAULTS.get(k, "false")).lower() == "true")
+                ctk.CTkSwitch(body, text="", variable=v, progress_color=GREEN, width=50).grid(
+                    row=i, column=1, sticky="e", padx=16)
+            else:
+                v = ctk.StringVar(value=env(k, DEFAULTS.get(k, "")))
+                ctk.CTkEntry(body, textvariable=v, width=230, height=34, corner_radius=8,
+                             show="•" if typ == "secret" else "", fg_color=BG, border_color=BORDER).grid(
+                    row=i, column=1, sticky="e", padx=16)
+            vars_[k] = (v, typ)
+
+        chs = [c for c in env("TG_CHANNELS").split(",") if c.strip()]
+        crow = ctk.CTkFrame(d, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+        crow.pack(fill="x", padx=20, pady=(10, 0))
+        cl = ctk.CTkFrame(crow, fg_color="transparent")
+        cl.pack(side="left", padx=16, pady=10)
+        ctk.CTkLabel(cl, text="Signal channels", font=F(13, "bold"), text_color=TEXT, height=18).pack(anchor="w")
+        names = self.engine.channel_names if self.engine.running and self.engine.channel_names != "-" else ""
+        ctk.CTkLabel(cl, text=names or f"{len(chs)} channel chune hue", font=F(11), text_color=MUTED,
+                     height=14, wraplength=300, justify="left").pack(anchor="w")
+        ctk.CTkButton(crow, text="＋ Channels add / remove", width=190, height=34, corner_radius=10,
+                      fg_color=BLUE, hover_color="#58a6ff",
+                      command=lambda: (d.destroy(), self.change_channels())).pack(side="right", padx=16)
+        err = ctk.CTkLabel(d, text="", font=F(12), text_color=RED_H)
+        err.pack(anchor="w", padx=24, pady=(6, 0))
+
+        def save():
+            api = vars_["TG_API_ID"][0].get().strip()
+            if api and not api.isdigit():
+                err.configure(text="API ID sirf number hota hai.")
+                return
+            for name in ("FIXED_LOT", "RISK_PERCENT"):
+                try:
+                    float(vars_[name][0].get().strip() or 0)
+                except ValueError:
+                    err.configure(text=f"{name} mein sirf number likhein.")
+                    return
+            for k, (v, typ) in vars_.items():
+                set_env(k, ("true" if v.get() else "false") if typ == "bool" else v.get().strip())
+            d.destroy()
+            if self.engine.running:
+                self.info("Save ho gaya", "Nayi settings lagane ke liye Stop phir Start dabayein.")
+
+        def open_env():
+            if sys.platform == "win32":
+                subprocess.Popen(["notepad.exe", ENV_PATH])
+            else:
+                err.configure(text=ENV_PATH, text_color=MUTED)
+
+        b = ctk.CTkFrame(d, fg_color="transparent")
+        b.pack(fill="x", padx=20, pady=14)
+        ctk.CTkButton(b, text="Advanced (.env)", width=130, height=36, corner_radius=10, fg_color="transparent",
+                      border_width=1, border_color=BORDER, hover_color=CARD2, command=open_env).pack(side="left")
+        ctk.CTkButton(b, text="Save", width=110, height=36, corner_radius=10, font=F(13, "bold"),
+                      fg_color=GREEN, hover_color=GREEN_H, command=save).pack(side="right")
+        ctk.CTkButton(b, text="Cancel", width=90, height=36, corner_radius=10, fg_color=CARD2,
+                      hover_color=BORDER, command=d.destroy).pack(side="right", padx=8)
+        return d
+
+    def pick_channel_dialog(self, dialogs, preselect=()):
+        pre = {str(x) for x in preselect}
+        d = self._dialog("Signal channels chunein", 460, 520)
+        ctk.CTkLabel(d, text="Signal channel chunein", font=F(18, "bold"), text_color=TEXT).pack(
+            anchor="w", padx=20, pady=(18, 2))
+        ctk.CTkLabel(d, text="Jin channels se signals lene hain un sab ko tick karein (ek ya zyada).", font=F(12),
+                     text_color=MUTED).pack(anchor="w", padx=20, pady=(0, 8))
+        box = ctk.CTkScrollableFrame(d, fg_color=CARD, corner_radius=12)
+        box.pack(fill="both", expand=True, padx=20)
+        checks = []
+        for dl in dialogs:
+            v = ctk.BooleanVar(value=str(dl.id) in pre)
+            ctk.CTkCheckBox(box, text=dl.name, variable=v, font=F(13), fg_color=BLUE,
+                            corner_radius=6).pack(anchor="w", padx=10, pady=5)
+            checks.append((v, dl))
+        out = {}
+        msg = ctk.CTkLabel(d, text="", font=F(12), text_color=RED_H)
+        msg.pack(anchor="w", padx=20)
+
+        def ok():
+            sel = [dl for v, dl in checks if v.get()]
+            if not sel:
+                msg.configure(text="Kam se kam ek channel tick karein.")
+                return
+            out["v"] = sel
+            d.destroy()
+        ctk.CTkButton(d, text="Save", width=110, height=36, corner_radius=10, fg_color=GREEN,
+                      hover_color=GREEN_H, command=ok).pack(anchor="e", padx=20, pady=14)
+        d.after(250, d.grab_set)
+        self.root.wait_window(d)
+        return out.get("v")
+
+    def run(self):
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    App().run()

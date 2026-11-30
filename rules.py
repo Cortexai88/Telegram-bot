@@ -1,0 +1,120 @@
+"""
+Signal rules: kaunse signals lene hain. GitHub repo ki rules.json se har 5 minute baad aate hain,
+taake project mein Claude/aap app ko chhue bagair rules badal sakein. Internet na ho to aakhri
+saved copy (rules_cache.json) use hoti hai.
+"""
+import datetime as dt
+import json
+import logging
+import os
+import re
+import time
+import urllib.request
+
+from version import DEFAULT_REPO
+
+log = logging.getLogger("rules")
+CACHE = "rules_cache.json"
+REFRESH_SEC = 300
+
+DEFAULT_RULES = {
+    "enabled": True,              # false = koi naya trade nahi (sirf close/SL commands chalenge)
+    "allowed_symbols": [],        # khaali = sab. e.g. ["XAUUSD"]
+    "blocked_symbols": [],
+    "skip_keywords": [],          # message mein yeh lafz ho to skip, e.g. ["risky", "high risk"]
+    "required_keywords": [],      # khaali na ho to inmein se koi lafz zaroori
+    "symbol_aliases": {},         # channel ka naam -> asal symbol, e.g. {"GOLD": "XAUUSD"}
+    "lot_per_symbol": {},         # e.g. {"XAUUSD": 0.02}; na ho to Settings wala lot
+    "max_signals_per_day": 0,     # 0 = koi limit nahi
+    "require_sl": True,
+    "min_tps": 0,
+    "only_market_orders": False,  # true = limit/stop signals skip
+    "trading_hours_utc": [],      # e.g. [7, 20] = sirf 07:00-20:00 UTC
+}
+
+
+class Rules:
+    def __init__(self):
+        self.rules = dict(DEFAULT_RULES)
+        self.source = "default"
+        self.updated = 0.0
+        self.version = ""
+        self._today = None
+        self._count = 0
+        if os.path.exists(CACHE):
+            try:
+                self._apply(json.load(open(CACHE, encoding="utf-8")), "saved copy")
+            except Exception:
+                pass
+
+    def url(self):
+        r = (os.getenv("UPDATE_REPO") or DEFAULT_REPO).strip()
+        return None if r.startswith("OWNER/") else f"https://raw.githubusercontent.com/{r}/main/rules.json"
+
+    def _apply(self, data, source):
+        merged = dict(DEFAULT_RULES)
+        merged.update({k: v for k, v in data.items() if k in DEFAULT_RULES})
+        self.rules, self.source = merged, source
+        self.version = str(data.get("version", ""))
+
+    def refresh(self, force=False):
+        if not force and time.time() - self.updated < REFRESH_SEC:
+            return
+        self.updated = time.time()
+        u = self.url()
+        if not u:
+            return
+        try:
+            req = urllib.request.Request(f"{u}?t={int(time.time())}", headers={"User-Agent": "FxSignalBot"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                data = json.load(resp)
+            old = self.version
+            self._apply(data, "cloud")
+            json.dump(data, open(CACHE, "w", encoding="utf-8"), indent=2)
+            if self.version != old:
+                log.info("Naye signal rules load hue (version %s)", self.version or "-")
+        except Exception as e:
+            log.warning("Rules cloud se nahi aaye (%s). Purane rules use ho rahe hain.", e)
+
+    def aliases(self):
+        return self.rules.get("symbol_aliases") or {}
+
+    def check(self, sig, text):
+        """(True, None) = trade lo; (False, wajah) = skip."""
+        r = self.rules
+        t = text.upper()
+        if not r["enabled"]:
+            return False, "rules mein trading band hai (enabled=false)"
+        if r["allowed_symbols"] and sig.symbol not in [s.upper() for s in r["allowed_symbols"]]:
+            return False, f"{sig.symbol} allowed list mein nahi"
+        if sig.symbol in [s.upper() for s in r["blocked_symbols"]]:
+            return False, f"{sig.symbol} blocked hai"
+        for k in r["skip_keywords"]:
+            if re.search(r"\b%s\b" % re.escape(k.upper()), t):
+                return False, f"skip lafz mila: '{k}'"
+        if r["required_keywords"] and not any(k.upper() in t for k in r["required_keywords"]):
+            return False, "zaroori lafz nahi mila"
+        if r["require_sl"] and sig.sl is None:
+            return False, "SL nahi diya"
+        if len(sig.tps) < int(r["min_tps"] or 0):
+            return False, f"kam se kam {r['min_tps']} TP chahiye"
+        if r["only_market_orders"] and sig.order_kind != "MARKET":
+            return False, "sirf market orders allowed"
+        hrs = r["trading_hours_utc"]
+        if hrs and len(hrs) == 2:
+            h = dt.datetime.utcnow().hour
+            if not (hrs[0] <= h < hrs[1]):
+                return False, f"trading time nahi ({hrs[0]}-{hrs[1]} UTC)"
+        today = dt.date.today()
+        if today != self._today:
+            self._today, self._count = today, 0
+        if r["max_signals_per_day"] and self._count >= int(r["max_signals_per_day"]):
+            return False, f"aaj ki limit ({r['max_signals_per_day']} signals) poori"
+        return True, None
+
+    def taken(self):
+        self._count += 1
+
+    def lot_for(self, symbol):
+        v = (self.rules.get("lot_per_symbol") or {}).get(symbol)
+        return float(v) if v else None

@@ -1,0 +1,59 @@
+# Har nayi version tag (e.g. v1.2.0) par Windows par FxSignalBot.exe banata hai
+# aur GitHub Release mein daal deta hai. App ka Update button wahin se nayi exe leta hai.
+name: Build FxSignalBot.exe
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Version tag se set karo
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          (Get-Content version.py) -replace 'VERSION = ".*"', "VERSION = `"$v`"" | Set-Content version.py
+          (Get-Content version.py) -replace 'DEFAULT_REPO = ".*"', "DEFAULT_REPO = `"${{ github.repository }}`"" | Set-Content version.py
+          Get-Content version.py
+
+      - name: Parser test
+        run: python test_parser.py
+
+      - name: Build exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed --name FxSignalBot
+          --add-data ".env.example;." --collect-data customtkinter
+          --exclude-module unittest --exclude-module pydoc
+          gui.py
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/FxSignalBot.exe
+          generate_release_notes: true
+
+      - name: Artifact (manual run)
+        if: "!startsWith(github.ref, 'refs/tags/v')"
+        uses: actions/upload-artifact@v4
+        with:
+          name: FxSignalBot
+          path: dist/FxSignalBot.exe

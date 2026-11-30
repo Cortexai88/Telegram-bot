@@ -1,0 +1,11 @@
+.env
+*.session
+*.session-journal
+bot.log
+trades_state.json
+rules_cache.json
+__pycache__/
+build/
+dist/
+*.spec
+FxSignalBot/

@@ -1,0 +1,81 @@
+"""
+Auto-update: GitHub Releases par nayi FxSignalBot.exe ho to download karke khud replace + restart.
+Sirf .exe (frozen) version mein replace hota hai; Python se chalane par sirf batata hai.
+"""
+import json
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+from version import VERSION, DEFAULT_REPO
+
+log = logging.getLogger("update")
+UA = {"User-Agent": "FxSignalBot-updater", "Accept": "application/vnd.github+json"}
+
+
+def repo():
+    return (os.getenv("UPDATE_REPO") or DEFAULT_REPO).strip()
+
+
+def _ver(v):
+    v = v.strip().lstrip("vV")
+    try:
+        return tuple(int(x) for x in v.split("."))
+    except ValueError:
+        return (0,)
+
+
+def check():
+    """(nayi_version, download_url, notes) ya None."""
+    r = repo()
+    if r.startswith("OWNER/"):
+        return None
+    req = urllib.request.Request(f"https://api.github.com/repos/{r}/releases/latest", headers=UA)
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.load(resp)
+    tag = data.get("tag_name", "")
+    if _ver(tag) <= _ver(VERSION):
+        return None
+    for a in data.get("assets", []):
+        if a.get("name", "").lower().endswith(".exe"):
+            return tag.lstrip("vV"), a["browser_download_url"], (data.get("body") or "")[:500]
+    return None
+
+
+def download_and_restart(url, progress=None):
+    """Nayi exe download karo, aur ek chhoti .bat se purani ko replace karke app dobara kholo."""
+    if not getattr(sys, "frozen", False):
+        raise RuntimeError("Update sirf .exe version mein khud install hota hai.")
+    exe = sys.executable
+    new = exe + ".new"
+    req = urllib.request.Request(url, headers={"User-Agent": UA["User-Agent"]})
+    with urllib.request.urlopen(req, timeout=120) as resp, open(new, "wb") as f:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        while True:
+            chunk = resp.read(256 * 1024)
+            if not chunk:
+                break
+            f.write(chunk)
+            done += len(chunk)
+            if progress and total:
+                progress(done / total)
+    if os.path.getsize(new) < 1_000_000:
+        os.remove(new)
+        raise RuntimeError("Download adhoori hai, baad mein dobara try karein.")
+    bat = os.path.join(tempfile.gettempdir(), "fxsignalbot_update.bat")
+    with open(bat, "w") as b:
+        b.write(f'''@echo off
+timeout /t 3 /nobreak >nul
+:retry
+move /y "{new}" "{exe}" >nul 2>nul
+if errorlevel 1 (timeout /t 2 /nobreak >nul & goto retry)
+start "" "{exe}"
+del "%~f0"
+''')
+    subprocess.Popen(["cmd", "/c", bat], creationflags=0x08000000)  # CREATE_NO_WINDOW
+    log.info("Update download ho gaya, app dobara khul rahi hai...")
+    os._exit(0)
