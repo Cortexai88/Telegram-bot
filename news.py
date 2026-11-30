@@ -47,11 +47,11 @@ class News:
             raw = json.loads(urlopen(req, timeout=20).read())
             self.events = self._parse(raw)
             json.dump(raw, open(CACHE, "w", encoding="utf-8"))
-            log.info("News calendar load hua: %d high-impact USD news is hafte.",
+            log.info("News calendar loaded: %d high-impact USD events this week.",
                      len([e for e in self.events if e["impact"] == "High" and e["country"] == "USD"]))
         except Exception as e:
             self.fetched = time.time() - REFRESH + 600      # 10 min baad dobara try
-            log.warning("News calendar nahi mila (%s). Purana data use ho raha hai.", e)
+            log.warning("News calendar unavailable (%s). Using cached data.", e)
 
     def _relevant(self, currencies, impacts):
         return [e for e in self.events if e["country"] in currencies and e["impact"] in impacts]

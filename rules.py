@@ -94,9 +94,9 @@ class Rules:
             self._apply(data, "cloud")
             json.dump(data, open(CACHE, "w", encoding="utf-8"), indent=2)
             if self.version != old:
-                log.info("Naye signal rules load hue (version %s)", self.version or "-")
+                log.info("New signal rules loaded (version %s)", self.version or "-")
         except Exception as e:
-            log.warning("Rules cloud se nahi aaye (%s). Purane rules use ho rahe hain.", e)
+            log.warning("Could not load rules from cloud (%s). Using saved rules.", e)
 
     def aliases(self):
         return self.rules.get("symbol_aliases") or {}
@@ -106,32 +106,32 @@ class Rules:
         r = self.rules
         t = text.upper()
         if not r["enabled"]:
-            return False, "rules mein trading band hai (enabled=false)"
+            return False, "trading disabled in rules (enabled=false)"
         if r["allowed_symbols"] and sig.symbol not in [s.upper() for s in r["allowed_symbols"]]:
-            return False, f"{sig.symbol} allowed list mein nahi"
+            return False, f"{sig.symbol} not in allowed list"
         if sig.symbol in [s.upper() for s in r["blocked_symbols"]]:
-            return False, f"{sig.symbol} blocked hai"
+            return False, f"{sig.symbol} is blocked"
         for k in r["skip_keywords"]:
             if re.search(r"\b%s\b" % re.escape(k.upper()), t):
                 return False, f"skip lafz mila: '{k}'"
         if r["required_keywords"] and not any(k.upper() in t for k in r["required_keywords"]):
-            return False, "zaroori lafz nahi mila"
+            return False, "required keyword not found"
         if r["require_sl"] and sig.sl is None:
-            return False, "SL nahi diya"
+            return False, "no SL given"
         if len(sig.tps) < int(r["min_tps"] or 0):
-            return False, f"kam se kam {r['min_tps']} TP chahiye"
+            return False, f"at least {r['min_tps']} TPs required"
         if r["only_market_orders"] and sig.order_kind != "MARKET":
-            return False, "sirf market orders allowed"
+            return False, "only market orders allowed"
         hrs = r["trading_hours_utc"]
         if hrs and len(hrs) == 2:
             h = dt.datetime.utcnow().hour
             if not (hrs[0] <= h < hrs[1]):
-                return False, f"trading time nahi ({hrs[0]}-{hrs[1]} UTC)"
+                return False, f"outside trading hours ({hrs[0]}-{hrs[1]} UTC)"
         today = dt.date.today()
         if today != self._today:
             self._today, self._count = today, 0
         if r["max_signals_per_day"] and self._count >= int(r["max_signals_per_day"]):
-            return False, f"aaj ki limit ({r['max_signals_per_day']} signals) poori"
+            return False, f"daily limit reached ({r['max_signals_per_day']} signals)"
         return True, None
 
     def taken(self):

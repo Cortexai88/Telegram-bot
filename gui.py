@@ -3,6 +3,8 @@ FxSignalBot - window wala version (CustomTkinter dark UI, halka: 1GB RAM VPS ke 
 Status cards, aaj ke trades, log, Start / Stop / Settings.
 """
 import asyncio
+import datetime as dt
+import json
 import logging
 import os
 import queue
@@ -99,7 +101,7 @@ class BotEngine:
         self.trader = None
         self.thread = None
         self.running = False
-        self.tg_status = "Band"
+        self.tg_status = "Off"
         self.channel_names = "-"
 
     # GUI thread se jawab mangwane ke liye (phone, OTP, channel chunna)
@@ -114,7 +116,7 @@ class BotEngine:
         self.app.root.after(0, run)
         done.wait()
         if box.get("v") in (None, ""):
-            raise SystemExit("Login cancel kar diya gaya.")
+            raise SystemExit("Login cancelled.")
         return box["v"]
 
     def start(self):
@@ -149,16 +151,16 @@ class BotEngine:
                 try:
                     self.loop.run_until_complete(self._run())
                 except SystemExit as e:
-                    log.error("Ruk gaya: %s", e)
+                    log.error("Stopped: %s", e)
                     self.running = False
-                    self.app.root.after(0, lambda m=str(e): self.app.info("Bot ruk gaya", m))
+                    self.app.root.after(0, lambda m=str(e): self.app.info("Bot stopped", m))
                 except Exception:
-                    log.exception("Error aaya, 30 second baad dobara koshish")
+                    log.exception("Error, retrying in 30 seconds")
                 finally:
-                    self.tg_status = "Band"
+                    self.tg_status = "Off"
                     self._cleanup()
                 if self.running:
-                    log.info("Telegram connection toot gaya, 30 second baad dobara connect...")
+                    log.info("Telegram connection lost, reconnecting in 30 seconds...")
                 for _ in range(RETRY_SECONDS):  # ruk kar dobara (agar Stop nahi dabaya)
                     if not self.running:
                         break
@@ -171,7 +173,7 @@ class BotEngine:
                 pass
             self.loop.close()
             self.loop = None
-            log.info("Bot band.")
+            log.info("Bot stopped.")
 
     def _cleanup(self):
         """Purana Telegram client poori tarah band karo, taake us ke background kaam
@@ -197,19 +199,19 @@ class BotEngine:
         ensure_env_file()
         load_dotenv(ENV_PATH, override=True)
         if not env("TG_API_ID").isdigit() or not env("TG_API_HASH"):
-            raise SystemExit("Settings mein pehle Telegram API ID aur API Hash bharein.")
+            raise SystemExit("First enter Telegram API ID and API Hash in Settings.")
         cfg = load_cfg()
-        self.tg_status = "MT5 se connect ho raha hai..."
+        self.tg_status = "Connecting to MT5..."
         self.trader = Trader(cfg)
         self.trader.rules = self.app.rules
         self.trader.news = self.app.news
-        self.tg_status = "Telegram se connect ho raha hai..."
+        self.tg_status = "Connecting to Telegram..."
         self.client = TelegramClient("tg_session", int(env("TG_API_ID")), env("TG_API_HASH"))
         await self.client.start(
             phone=lambda: self.ask_gui(lambda: self.app.ask_text(
-                "Telegram login", "Apna Telegram phone number\n(country code ke saath, e.g. +923001234567)")),
+                "Telegram login", "Your Telegram phone number\n(with country code, e.g. +923001234567)")),
             code_callback=lambda: self.ask_gui(lambda: self.app.ask_text(
-                "Telegram login", "Telegram app mein aaya hua code likhein")),
+                "Telegram login", "Enter the code you received in the Telegram app")),
             password=lambda: self.ask_gui(lambda: self.app.ask_text(
                 "Telegram login", "Aapka Telegram 2-step verification password", secret=True)),
         )
@@ -234,23 +236,22 @@ class BotEngine:
                 names.append(str(c))
         self.channel_names = ", ".join(names)
 
-        @self.client.on(events.NewMessage(chats=chats))
-        async def on_msg(event):
-            text = event.raw_text or ""
-            if not text.strip():
+        seen = load_seen()
+
+        def process(text, msg_id, title, reply_to=None, when=None, backfill=False):
+            """Ek channel message: signal / follow-up / command. Live aur backfill dono yahi use karte hain."""
+            rules = self.app.rules
+            chan = rules.label_prefix(title)
+            key = f"{chan}:{msg_id}"
+            if key in seen:
                 return
-            log.info("Message: %s", text.replace("\n", " | ")[:150])
+            seen.add(key)
+            save_seen(seen)
             try:
-                rules = self.app.rules
-                await asyncio.get_running_loop().run_in_executor(None, rules.refresh)
+                rules.refresh()
                 aliases = dict(cfg["SIGNAL_ALIASES"])
                 aliases.update(rules.aliases())
                 result = parse(text, aliases)
-                try:
-                    title = (await event.get_chat()).title or ""
-                except Exception:
-                    title = ""
-                chan = rules.label_prefix(title)
                 num = signal_number(text)
                 if not isinstance(result, Signal):
                     act = followup_action(text)
@@ -262,37 +263,78 @@ class BotEngine:
                             r"(DELETE|REMOVE|CANCEL)\s+ALL\s+(THE\s+)?(PENDING\s+)?(LIMITS?|ORDERS?|SIGNALS?)|"
                             r"ALL\s+(PREVIOUS\s+|OLD\s+)?SIGNALS?\s+(ARE\s+)?INVALID", text.upper()):
                         n = self.trader.cancel_channel_pending(chan)
-                        log.warning("%s ne sab limits delete kahin: %d signal hataye.", chan, n)
+                        log.warning("%s said delete all limits: %d signal(s) removed.", chan, n)
                         return
                     if act and num:
-                        log.info("Follow-up #%s (%s) kisi signal se match nahi hua, ignore.", num, act)
+                        log.info("Follow-up #%s (%s) did not match any signal, ignored.", num, act)
                         return
                 if isinstance(result, Signal):
                     resolve(result, rules.pip_sizes(), rules.zone_entry())
-                    log.info("SIGNAL: %s %s %s entry=%s SL=%s TP=%s%s", result.side, result.order_kind,
-                             result.symbol, result.entry, result.sl, result.tps,
-                             " + 1 open" if result.tp_open else "")
+                    log.info("%sSIGNAL: %s %s %s entry=%s SL=%s TP=%s", "[old] " if backfill else "", result.side,
+                             result.order_kind, result.symbol, result.entry, result.sl, result.tps)
                     ok, why = rules.check(result, text)
                     if not ok:
-                        log.warning("Signal skip (rules): %s", why)
+                        log.warning("Signal skipped (rules): %s", why)
                         return
                     rules.taken()
                     label = self.trader.next_label(chan)
                     setup, acc = detect_setup(text)
                     meta = {"channel": chan, "num": num, "setup": setup, "setup_acc": acc,
                             "risky": is_risky(text), "text": text[:300]}
+                    if when:
+                        meta["signal_time"] = when.strftime("%Y-%m-%d %H:%M UTC")
                     log.info("%s (%s): %s %s%s%s", label, title or "?", result.side, result.symbol,
                              f" #{num}" if num else "", f" [{setup}]" if setup else "")
-                    self.trader.open_signal(result, event.id, lot=rules.lot_for(result.symbol), label=label,
-                                            meta=meta)
-                elif result:
-                    reply_to = event.reply_to_msg_id if event.is_reply else None
+                    self.trader.open_signal(result, msg_id, lot=rules.lot_for(result.symbol), label=label, meta=meta,
+                                            since_ts=when.timestamp() if (backfill and when) else None)
+                elif result and not backfill:
                     for cmd in result:
                         self.trader.handle_command(cmd, reply_to)
-                else:
-                    log.info("Signal nahi hai, ignore.")
+                elif not backfill:
+                    log.info("Not a signal, ignored.")
             except Exception:
-                log.exception("Message process karte waqt error")
+                log.exception("Error while processing message")
+
+        @self.client.on(events.NewMessage(chats=chats))
+        async def on_msg(event):
+            text = event.raw_text or ""
+            if not text.strip():
+                return
+            log.info("Message: %s", text.replace("\n", " | ")[:150])
+            try:
+                title = (await event.get_chat()).title or ""
+            except Exception:
+                title = ""
+            reply_to = event.reply_to_msg_id if event.is_reply else None
+            await asyncio.get_running_loop().run_in_executor(
+                None, process, text, event.id, title, reply_to, event.date, False)
+
+        async def backfill(since):
+            """App band thi ya baad mein start hui: aaj ke channel messages purani tarteeb se chalao.
+            Jo signal ki entry pehle hi lag chuki (ya TP1 tak chala gaya) woh skip, baaqi rules ke mutabiq lagenge."""
+            msgs = []
+            for c, nm in zip(chats, names):
+                try:
+                    async for m in self.client.iter_messages(c, limit=300):
+                        if m.date < since:
+                            break
+                        if (m.raw_text or "").strip():
+                            msgs.append((m.date, m.id, nm, m.raw_text))
+                except Exception as ex:
+                    log.warning("Could not read old messages (%s): %s", nm, ex)
+            msgs.sort()
+            new = [x for x in msgs if f"{self.app.rules.label_prefix(x[2])}:{x[1]}" not in seen]
+            if new:
+                log.info("Checking %d earlier message(s) since %s UTC for untriggered signals...", len(new),
+                         since.strftime("%Y-%m-%d %H:%M"))
+            for d, mid, nm, text in new:
+                await asyncio.get_running_loop().run_in_executor(None, process, text, mid, nm, None, d, True)
+            if new:
+                log.info("Earlier messages done.")
+        self.backfill = lambda hours=None: asyncio.run_coroutine_threadsafe(backfill(
+            dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=float(hours)) if hours else
+            dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)), self.loop)
+        self.loop.create_task(backfill(dt.datetime.now(dt.timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)))
 
         async def watch_missed():
             while True:
@@ -311,7 +353,7 @@ class BotEngine:
                     if be > 0:
                         await ex(None, self.trader.check_breakeven, be, rr.pip_sizes())
                 except Exception:
-                    log.exception("Trade-miss / breakeven check mein error")
+                    log.exception("Error in trade-miss / breakeven check")
         self.loop.create_task(watch_missed())
 
         async def export_history():
@@ -329,26 +371,42 @@ class BotEngine:
                                 out.append(f"=== #{m.id}  {m.date:%Y-%m-%d %H:%M} UTC{rep}\n{m.raw_text.strip()}\n")
                             self.app.sync.history[nm] = "\n".join(reversed(out))
                         except Exception as ex:
-                            log.warning("History nahi mili (%s): %s", nm, ex)
+                            log.warning("Could not load history (%s): %s", nm, ex)
                 await asyncio.sleep(1800 if on else 60)
         self.loop.create_task(export_history())
 
         self.tg_status = "Connected"
-        log.info("Bot chal raha hai. Channel: %s | DRY_RUN=%s", self.channel_names, cfg["DRY_RUN"])
+        log.info("Bot running. Channel: %s | DRY_RUN=%s", self.channel_names, cfg["DRY_RUN"])
         await self.client.run_until_disconnected()
 
+
+SEEN_FILE = "seen_msgs.json"
+
+
+def load_seen():
+    try:
+        return set(json.load(open(SEEN_FILE)))
+    except (OSError, ValueError):
+        return set()
+
+
+def save_seen(seen):
+    try:
+        json.dump(sorted(seen)[-3000:], open(SEEN_FILE, "w"))
+    except OSError:
+        pass
 
 DEFAULTS = {"DRY_RUN": "true", "REQUIRE_SL": "true", "FIXED_LOT": "0.01", "RISK_PERCENT": "0", "MAX_TPS": "3"}
 
 SETTINGS = [  # (key, label, type, hint)
-    ("TG_API_ID", "Telegram API ID", "text", "my.telegram.org se"),
+    ("TG_API_ID", "Telegram API ID", "text", "from my.telegram.org"),
     ("TG_API_HASH", "Telegram API Hash", "secret", ""),
-    ("FIXED_LOT", "Lot size (har signal)", "text", "e.g. 0.01"),
-    ("RISK_PERCENT", "Risk %", "text", "0 = upar wala fixed lot"),
-    ("MAX_TPS", "Kitne TPs par trade", "text", "Har TP ka alag trade"),
-    ("SYMBOL_SUFFIX", "Symbol suffix", "text", "XAUUSD ke liye khaali"),
-    ("DRY_RUN", "DRY RUN (test mode)", "bool", "ON = koi asal order nahi"),
-    ("REQUIRE_SL", "Bina SL wala signal skip", "bool", ""),
+    ("FIXED_LOT", "Lot size (per signal)", "text", "e.g. 0.01"),
+    ("RISK_PERCENT", "Risk %", "text", "0 = use fixed lot above"),
+    ("MAX_TPS", "Trades per signal (TPs)", "text", "One trade per TP"),
+    ("SYMBOL_SUFFIX", "Symbol suffix", "text", "Leave empty for XAUUSD"),
+    ("DRY_RUN", "DRY RUN (test mode)", "bool", "ON = no real orders"),
+    ("REQUIRE_SL", "Skip signals without SL", "bool", ""),
     ("SYNC_REPO", "Cloud sync repo (private)", "text", "e.g. Cortexai88/fx-bot-logs"),
     ("SYNC_TOKEN", "Cloud sync token", "secret", "GitHub fine-grained token"),
 ]
@@ -495,18 +553,18 @@ class App:
         e, t = self.engine, self.engine.trader
         tg = e.tg_status
         if tg == "Connected":
-            self.c_tg.set("Connected", GREEN, "Signals sun raha hai")
-        elif tg == "Band":
-            self.c_tg.set("Band", GREY, "Start dabayein")
+            self.c_tg.set("Connected", GREEN, "Listening for signals")
+        elif tg == "Off":
+            self.c_tg.set("Off", GREY, "Press Start")
         else:
             self.c_tg.set("Connecting…", AMBER, tg)
 
         if t and t.connected:
             self.c_mt5.set("Connected", GREEN, t.account_text)
         elif t and t.dry:
-            self.c_mt5.set("Test mode", AMBER, "DRY RUN: MT5 ke bagair")
+            self.c_mt5.set("Test mode", AMBER, "DRY RUN: without MT5")
         else:
-            self.c_mt5.set("Band", GREY, "")
+            self.c_mt5.set("Off", GREY, "")
 
         n = len([c for c in env("TG_CHANNELS").split(",") if c.strip()])
         if e.running and e.channel_names != "-":
@@ -514,13 +572,13 @@ class App:
             ch = names[0] if len(names[0]) < 22 else names[0][:20] + "…"
             if len(names) > 1:
                 ch += f"  +{len(names) - 1}"
-            self.c_ch.set(ch, BLUE, f"{len(names)} channel(s) ke signals par trade")
+            self.c_ch.set(ch, BLUE, f"Trading signals from {len(names)} channel(s)")
         else:
-            self.c_ch.set(f"{n} channel chune hue" if n else "Chuna nahi gaya", GREY,
+            self.c_ch.set(f"{n} channel(s) selected" if n else "None selected", GREY,
                           "Settings > Channels add / remove")
         rp = float(env("RISK_PERCENT", "0") or 0)
         if rp > 0:
-            self.c_lot.set(f"{rp}% risk", BLUE, "SL ke hisaab se lot", dot=False)
+            self.c_lot.set(f"{rp}% risk", BLUE, "Lot from SL risk", dot=False)
         else:
             self.c_lot.set(f"{env('FIXED_LOT', '0.01')} lot", BLUE,
                            f"rules: {self.rules.source}"
@@ -560,7 +618,7 @@ class App:
         while not self.logq.empty():
             lvl, line = self.logq.get_nowait()
             tag = "err" if lvl >= logging.ERROR else "warn" if lvl >= logging.WARNING else \
-                ("ok" if ("SIGNAL" in line or "Order OK" in line or "Connected" in line or "chal raha" in line) else "")
+                ("ok" if ("SIGNAL" in line or "Order OK" in line or "Connected" in line or "Bot running" in line) else "")
             self.logbox.insert("end", line + "\n", tag)
         if int(self.logbox.index("end").split(".")[0]) > 600:
             self.logbox.delete("1.0", "150.0")
@@ -584,7 +642,7 @@ class App:
                     pass
         self.stats.configure(text=f"{len(rows)} trades  ·  {n_open} open  ·  P/L {pnl:+.2f}")
         if not rows:
-            ctk.CTkLabel(self.rows, text="Abhi koi trade nahi. Signal aate hi yahan dikhega.",
+            ctk.CTkLabel(self.rows, text="No trades yet. Signals will appear here.",
                          font=F(12), text_color=MUTED).grid(row=0, column=0, columnspan=len(COLS), pady=30)
             return
         f = lambda v: "-" if v is None else v
@@ -626,7 +684,7 @@ class App:
         d.configure(fg_color=BG)
         d.transient(self.root)
         ctk.CTkLabel(d, text="Setups & accuracy", font=F(18, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(16, 2))
-        ctk.CTkLabel(d, text="Accuracy = TP / (TP + SL). Channel history + bot ke apne trades. BE alag gina.",
+        ctk.CTkLabel(d, text="Accuracy = TP / (TP + SL), from channel history plus the bot's own trades. Breakeven counted separately.",
                      font=F(11), text_color=MUTED).pack(anchor="w", padx=20, pady=(0, 10))
         box = ctk.CTkScrollableFrame(d, fg_color=CARD, corner_radius=12)
         box.pack(fill="both", expand=True, padx=16, pady=(0, 16))
@@ -650,9 +708,9 @@ class App:
             try:
                 self.update_info = updater.check()
             except Exception as e:
-                log.warning("Update check nahi hua: %s", e)
+                log.warning("Update check failed: %s", e)
             if self.update_info:
-                log.info("Nayi version v%s available hai. 'Update' button dabayein.", self.update_info[0])
+                log.info("New version v%s available. Press 'Update'.", self.update_info[0])
         threading.Thread(target=work, daemon=True).start()
         self.root.after(6 * 3600 * 1000, self.bg_checks)    # har 6 ghante
 
@@ -661,24 +719,24 @@ class App:
             try:
                 info = updater.check()
             except Exception as e:
-                log.error("Update check nahi ho saka: %s", e)
-                self.root.after(0, lambda m=str(e): self.info("Update", f"Update check nahi ho saka: {m}"))
+                log.error("Update check failed: %s", e)
+                self.root.after(0, lambda m=str(e): self.info("Update", f"Update check failed: {m}"))
                 return
             self.rules.refresh(force=True)
             if not info:
                 self.root.after(0, lambda: self.info(
-                    "Update", f"Aap ke paas latest version (v{VERSION}) hai.\nSignal rules bhi refresh ho gaye."))
+                    "Update", f"You have the latest version (v{VERSION}).\nSignal rules refreshed too."))
                 return
             ver, url, notes = info
             self.root.after(0, lambda: self._confirm_update(ver, url, notes))
         threading.Thread(target=work, daemon=True).start()
 
     def _confirm_update(self, ver, url, notes):
-        if not self.confirm(f"Nayi version v{ver}", (notes or "Fixes aur improvements.")
-                            + "\n\nAbhi update karein? Bot 1 minute ke liye band hoga.", yes_text="Update karo"):
+        if not self.confirm(f"Nayi version v{ver}", (notes or "Fixes and improvements.")
+                            + "\n\nUpdate now? The bot will be offline for about 1 minute.", yes_text="Update"):
             return
         self.engine.stop()
-        log.info("v%s download ho rahi hai...", ver)
+        log.info("Downloading v%s...", ver)
         self.b_upd.configure(text="Downloading…", state="disabled")
 
         def work():
@@ -686,8 +744,8 @@ class App:
                 updater.download_and_restart(url, progress=lambda p: self.root.after(
                     0, lambda p=p: self.b_upd.configure(text=f"{int(p * 100)}%")))
             except Exception as e:
-                msg = (f"Update download nahi hua: {e}\n\nYeh link browser mein khol kar exe khud download "
-                       f"kar lein:\nhttps://github.com/{updater.repo()}/releases/latest")
+                msg = (f"Update download failed: {e}\n\nOpen this link in a browser and download the exe "
+                       f"manually:\nhttps://github.com/{updater.repo()}/releases/latest")
                 log.error("Update fail: %s", e)
 
                 def back(m=msg):
@@ -718,7 +776,7 @@ class App:
             try:
                 dialogs = asyncio.run_coroutine_threadsafe(fetch(), e.loop).result(60)
             except Exception as ex:
-                self.root.after(0, lambda m=str(ex): self.info("Channels", f"Channels ki list nahi aayi: {m}"))
+                self.root.after(0, lambda m=str(ex): self.info("Channels", f"Could not load channel list: {m}"))
                 return
             self.root.after(0, lambda: self._save_channels(dialogs))
         threading.Thread(target=work, daemon=True).start()
@@ -728,14 +786,14 @@ class App:
         if not chosen:
             return
         set_env("TG_CHANNELS", ",".join(str(dl.id) for dl in chosen))
-        log.info("Channels save hue: %s", ", ".join(dl.name for dl in chosen))
+        log.info("Channels saved: %s", ", ".join(dl.name for dl in chosen))
         self.engine.restart()
 
     # ---------- buttons ----------
     def on_start(self):
         load_dotenv(ENV_PATH, override=True)
         if not env("TG_API_ID").isdigit() or not env("TG_API_HASH"):
-            self.info("Settings chahiye", "Pehle Settings mein Telegram API ID aur API Hash bharein.")
+            self.info("Settings needed", "First enter Telegram API ID and API Hash in Settings.")
             self.settings_dialog()
             return
         self.engine.start()
@@ -745,7 +803,7 @@ class App:
 
     def on_close(self):
         if self.engine.running and not self.confirm(
-                "Band karein?", "Bot chal raha hai. Band karne se naye signals par trade nahi lagega."):
+                "Stop the bot?", "The bot is running. If you stop it, new signals will not be traded."):
             return
         self.engine.stop()
         self.root.after(500, self.root.destroy)
@@ -767,7 +825,7 @@ class App:
         ctk.CTkButton(d, text="OK", width=90, corner_radius=10, fg_color=BLUE, command=d.destroy).pack(
             side="bottom", anchor="e", padx=20, pady=16)
 
-    def confirm(self, title, msg, yes_text="Haan, band karo"):
+    def confirm(self, title, msg, yes_text="Yes, stop"):
         d = self._dialog(title, 420, 190)
         out = {"v": False}
         ctk.CTkLabel(d, text=title, font=F(16, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(18, 6))
@@ -778,7 +836,7 @@ class App:
         def yes():
             out["v"] = True
             d.destroy()
-        ctk.CTkButton(b, text="Nahi", width=90, corner_radius=10, fg_color=CARD2, hover_color=BORDER,
+        ctk.CTkButton(b, text="No", width=90, corner_radius=10, fg_color=CARD2, hover_color=BORDER,
                       command=d.destroy).pack(side="left", padx=4)
         ctk.CTkButton(b, text=yes_text, width=130, corner_radius=10, fg_color=RED, hover_color=RED_H,
                       command=yes).pack(side="left", padx=4)
@@ -799,7 +857,7 @@ class App:
             out["v"] = e.get().strip()
             d.destroy()
         e.bind("<Return>", ok)
-        ctk.CTkButton(d, text="Aage", width=100, corner_radius=10, fg_color=BLUE, command=ok).pack(
+        ctk.CTkButton(d, text="Next", width=100, corner_radius=10, fg_color=BLUE, command=ok).pack(
             anchor="e", padx=20)
         d.after(250, lambda: (d.grab_set(), e.focus_set()))
         self.root.wait_window(d)
@@ -809,7 +867,7 @@ class App:
         load_dotenv(ENV_PATH, override=True)
         d = self._dialog("Settings", 560, 700)
         ctk.CTkLabel(d, text="Settings", font=F(20, "bold"), text_color=TEXT).pack(anchor="w", padx=24, pady=(20, 2))
-        ctk.CTkLabel(d, text="Yeh sab isi computer ki .env file mein save hota hai.", font=F(12),
+        ctk.CTkLabel(d, text="All of this is saved in the .env file on this computer only.", font=F(12),
                      text_color=MUTED).pack(anchor="w", padx=24, pady=(0, 10))
         body = ctk.CTkFrame(d, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
         body.pack(fill="x", padx=20)
@@ -839,7 +897,7 @@ class App:
         cl.pack(side="left", padx=16, pady=10)
         ctk.CTkLabel(cl, text="Signal channels", font=F(13, "bold"), text_color=TEXT, height=18).pack(anchor="w")
         names = self.engine.channel_names if self.engine.running and self.engine.channel_names != "-" else ""
-        ctk.CTkLabel(cl, text=names or f"{len(chs)} channel chune hue", font=F(11), text_color=MUTED,
+        ctk.CTkLabel(cl, text=names or f"{len(chs)} channel(s) selected", font=F(11), text_color=MUTED,
                      height=14, wraplength=300, justify="left").pack(anchor="w")
         ctk.CTkButton(crow, text="＋ Channels add / remove", width=190, height=34, corner_radius=10,
                       fg_color=BLUE, hover_color="#58a6ff",
@@ -850,19 +908,19 @@ class App:
         def save():
             api = vars_["TG_API_ID"][0].get().strip()
             if api and not api.isdigit():
-                err.configure(text="API ID sirf number hota hai.")
+                err.configure(text="API ID must be a number.")
                 return
             for name in ("FIXED_LOT", "RISK_PERCENT"):
                 try:
                     float(vars_[name][0].get().strip() or 0)
                 except ValueError:
-                    err.configure(text=f"{name} mein sirf number likhein.")
+                    err.configure(text=f"{name} must be a number.")
                     return
             for k, (v, typ) in vars_.items():
                 set_env(k, ("true" if v.get() else "false") if typ == "bool" else v.get().strip())
             d.destroy()
             if self.engine.running:
-                self.info("Save ho gaya", "Nayi settings lagane ke liye Stop phir Start dabayein.")
+                self.info("Saved", "Press Stop, then Start to apply the new settings.")
 
         def open_env():
             if sys.platform == "win32":
@@ -882,10 +940,10 @@ class App:
 
     def pick_channel_dialog(self, dialogs, preselect=()):
         pre = {str(x) for x in preselect}
-        d = self._dialog("Signal channels chunein", 460, 520)
-        ctk.CTkLabel(d, text="Signal channel chunein", font=F(18, "bold"), text_color=TEXT).pack(
+        d = self._dialog("Select signal channels", 460, 520)
+        ctk.CTkLabel(d, text="Select signal channels", font=F(18, "bold"), text_color=TEXT).pack(
             anchor="w", padx=20, pady=(18, 2))
-        ctk.CTkLabel(d, text="Jin channels se signals lene hain un sab ko tick karein (ek ya zyada).", font=F(12),
+        ctk.CTkLabel(d, text="Tick every channel you want signals from (one or more).", font=F(12),
                      text_color=MUTED).pack(anchor="w", padx=20, pady=(0, 8))
         box = ctk.CTkScrollableFrame(d, fg_color=CARD, corner_radius=12)
         box.pack(fill="both", expand=True, padx=20)
@@ -902,7 +960,7 @@ class App:
         def ok():
             sel = [dl for v, dl in checks if v.get()]
             if not sel:
-                msg.configure(text="Kam se kam ek channel tick karein.")
+                msg.configure(text="Tick at least one channel.")
                 return
             out["v"] = sel
             d.destroy()

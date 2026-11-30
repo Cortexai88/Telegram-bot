@@ -198,14 +198,15 @@ nav button.on{color:var(--gold2);background:#e8b84a14}
       <div class="inrow"><input id="lot" type="number" inputmode="decimal" step="0.01" min="0.01" max="5" placeholder="0.10"><button class="b-gold" id="setlot" style="flex:none">Set lot</button></div>
       <h2>Trades</h2>
       <div class="btns">
-        <button data-c="news_pause" data-v="60">Pause for news (1 hour)</button>
-        <button data-c="news_pause" data-v="0">Resume after news</button>
+        <button data-c="news_pause" data-v="60">News pause (1h)</button>
+        <button data-c="news_pause" data-v="0">News pause off</button>
         <button class="b-red full" data-c="close_all" data-ask="Close ALL bot trades, pending orders and waiting signals?">✕ Close ALL (trades + pending)</button>
       </div>
       <h2>App</h2>
       <div class="btns">
         <button class="b-gold" data-c="update" data-ask="Update the app now? It will be offline for 1–2 minutes.">⬆ Update app</button>
         <button data-c="rules_refresh">Rules reload</button>
+        <button class="full" data-c="backfill" data-ask="Check today's earlier signals and place the ones not triggered yet?">Load today's untriggered signals</button>
         <button class="full" data-c="test_trade" data-ask="Place a 0.01 lot test trade on the DEMO account?">Test trade (demo only)</button>
       </div>
       <div class="res" id="cres"></div>
@@ -331,7 +332,7 @@ async function load(){
   try {
     const lg = await gh(`logs/${String(s.updated).slice(0,10)}.log`) || '';
     const lines = lg.trim().split('\n').slice(-200).reverse();
-    $('log').innerHTML = lines.map(l => { const c = / (ERROR|CRITICAL) /.test(l)?'e':/ WARNING /.test(l)?'w':/(SIGNAL|Order OK|Connected|chal raha|sync ON)/.test(l)?'ok':''; return `<span class="${c}">${esc(l.replace(/^\d{4}-\d\d-\d\d /,''))}</span>`; }).join('\n') || 'Log is empty.';
+    $('log').innerHTML = lines.map(l => { const c = / (ERROR|CRITICAL) /.test(l)?'e':/ WARNING /.test(l)?'w':/(SIGNAL|Order OK|Connected|Bot running|chal raha|sync ON)/.test(l)?'ok':''; return `<span class="${c}">${esc(l.replace(/^\d{4}-\d\d-\d\d /,''))}</span>`; }).join('\n') || 'Log is empty.';
   } catch(e){ $('log').textContent = 'Could not load log: ' + e.message; }
   checkLatest();
 }

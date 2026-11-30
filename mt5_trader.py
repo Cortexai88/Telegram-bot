@@ -33,11 +33,11 @@ class Trader:
         self.counters = json.load(open(COUNT_FILE)) if os.path.exists(COUNT_FILE) else {}
         self.rules = None          # GUI rules object (pip size, 150 pips wala rule)
         self.connected = False
-        self.account_text = "DRY RUN (MT5 nahi)"
+        self.account_text = "DRY RUN (no MT5)"
         if mt5 is None:
             if not self.dry:
-                raise SystemExit("MetaTrader5 package load nahi hua ("
-                                 + (MT5_IMPORT_ERROR or "nahi mila") + "). Is error ka screenshot bhejein.")
+                raise SystemExit("MetaTrader5 package failed to load ("
+                                 + (MT5_IMPORT_ERROR or "not found") + "). Please send a screenshot of this error.")
             return
         kw = {}
         if cfg["MT5_PATH"]:
@@ -45,7 +45,7 @@ class Trader:
         if cfg["MT5_LOGIN"]:
             kw.update(login=int(cfg["MT5_LOGIN"]), password=cfg["MT5_PASSWORD"], server=cfg["MT5_SERVER"])
         if not mt5.initialize(**kw):
-            raise SystemExit(f"MT5 se connect nahi hua: {mt5.last_error()}")
+            raise SystemExit(f"Could not connect to MT5: {mt5.last_error()}")
         info = mt5.account_info()
         self.connected = True
         demo = info.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO
@@ -53,7 +53,7 @@ class Trader:
         log.info("MT5 connected: account %s, balance %s %s, server %s",
                  info.login, info.balance, info.currency, info.server)
         if info.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
-            log.warning("!!! YEH REAL ACCOUNT HAI. Pehle demo par test zaroor karein. !!!")
+            log.warning("!!! THIS IS A REAL ACCOUNT. Test on demo first. !!!")
 
     # ---------------- helpers ----------------
     def _save(self):
@@ -94,11 +94,11 @@ class Trader:
         for c in cands:
             if mt5.symbol_select(c, True):
                 if c != base + suf and not getattr(self, "_sym_warned", False):
-                    log.warning("Symbol %s nahi mila, %s use ho raha hai. Settings > Symbol suffix theek kar lein.",
+                    log.warning("Symbol %s not found, using %s. Fix Settings > Symbol suffix.",
                                 base + suf, c)
                     self._sym_warned = True
                 return c
-        log.error("Symbol %s broker par nahi mila (try: %s). SYMBOL_SUFFIX / SYMBOL_MAP check karein.",
+        log.error("Symbol %s not found at broker (tried: %s). Check SYMBOL_SUFFIX / SYMBOL_MAP.",
                   base, ", ".join(cands))
         return None
         return sym
@@ -169,8 +169,8 @@ class Trader:
                                      "symbol": st["symbol"], "sig": st["sig"],
                                      "created": time.strftime("%Y-%m-%d %H:%M")})
             st["tickets"] = [t for t in st.get("tickets", []) if t not in {o.ticket for o in mine}]
-            log.warning("%s: NEWS (%s) - pending order hata diya, news ke baad dobara lagega.", st.get("label"), title)
-            self._reg(st.get("label"), "WAITING", note="news: order hataya")
+            log.warning("%s: NEWS (%s) - pending order removed, will be placed again after news.", st.get("label"), title)
+            self._reg(st.get("label"), "WAITING", note="news: order removed")
         self._save()
         self._drop_news_touched(title)
         self._save_waiting()
@@ -178,7 +178,7 @@ class Trader:
         if mode in ("close", "breakeven"):
             for p in [p for p in (mt5.positions_get() or []) if p.magic == self.cfg["MAGIC"]]:
                 if mode == "close":
-                    log.warning("NEWS (%s): trade %s band kiya.", title, p.ticket)
+                    log.warning("NEWS (%s): trade %s closed.", title, p.ticket)
                     self._close(p, p.volume)
                 else:
                     buy = p.type == mt5.POSITION_TYPE_BUY
@@ -187,7 +187,7 @@ class Trader:
                     if in_profit and p.sl != p.price_open:
                         self._send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
                                     "sl": p.price_open, "tp": p.tp, "magic": self.cfg["MAGIC"]})
-                        log.warning("NEWS (%s): trade %s ka SL breakeven par.", title, p.ticket)
+                        log.warning("NEWS (%s): trade %s SL moved to breakeven.", title, p.ticket)
 
     def _drop_news_touched(self, title):
         """News ke waqt market jis WAITING signal ki entry tak aa gaya, woh signal waste: hamesha ke liye hatao."""
@@ -209,7 +209,7 @@ class Trader:
             hi = max(float(b["high"]) for b in bars)
             touched = (side == "BUY" and lo <= entry) or (side == "SELL" and hi >= entry)
             if touched:
-                log.warning("%s: news (%s) mein market entry %s tak aa gaya. Signal waste, dobara nahi lagega.",
+                log.warning("%s: price reached entry %s during news (%s). Signal wasted, will not be placed again.",
                             w.get("label"), title, entry)
                 self._reg(w.get("label"), "NEWS WASTE", note=title)
             else:
@@ -252,7 +252,7 @@ class Trader:
         return hits[-1]["label"] if hits else None
 
     USED = ("WAITING", "PENDING", "OPEN", "CLOSED", "MISSED", "NEWS WASTE", "INVALID", "CANCELLED",
-            "EXIT BE", "FRIDAY CLEAN")
+            "EXIT BE", "FRIDAY CLEAN", "PAST")
 
     def _is_duplicate(self, sym, sig, label=None):
         """Har signal sirf ek dafa. True agar wohi symbol + side + entry pehle se WAITING / MT5 mein ho,
@@ -282,13 +282,13 @@ class Trader:
     def test_trade(self, symbol="XAUUSD", lot=0.01, pips=100):
         """Check karne ke liye ek chhota market BUY, SL/TP +-100 pips. REAL account par kabhi nahi."""
         if self.dry or not (mt5 and self.connected):
-            return "DRY RUN ya MT5 band hai, test trade nahi laga"
+            return "DRY RUN or MT5 off, test trade not placed"
         if mt5.account_info().trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
-            log.warning("Test trade sirf DEMO account par lagta hai. Skip.")
-            return "REAL account hai, test trade nahi lagaya"
+            log.warning("Test trade only runs on a DEMO account. Skipped.")
+            return "REAL account, test trade not placed"
         sym = self.broker_symbol(symbol)
         if not sym:
-            return f"{symbol} symbol nahi mila"
+            return f"{symbol} symbol not found"
         tick = mt5.symbol_info_tick(sym)
         pip = self._pip(sym)
         label = self.next_label("TEST")
@@ -298,35 +298,69 @@ class Trader:
                "type_time": mt5.ORDER_TIME_GTC, "type_filling": self._filling(sym)}
         t = self._send(req)
         if not t:
-            return "test trade fail (log dekhein)"
+            return "test trade failed (see log)"
         log.info("%s: TEST BUY %s %s @ %.2f SL %.2f TP %.2f", label, lot, sym, req["price"], req["sl"], req["tp"])
         return f"{label} BUY {lot} {sym} @ {req['price']:.2f} SL {req['sl']} TP {req['tp']}"
 
     # ---------------- new signal ----------------
-    def open_signal(self, sig, msg_id, lot=None, label=None, from_waiting=False, meta=None):
+    def _already_moved(self, sym, sig, since_ts):
+        """Purana signal (app ke start se pehle aaya): entry lag chuki? ya bina entry TP1 tak gaya (miss)?"""
+        import datetime as dt
+        try:
+            bars = mt5.copy_rates_range(sym, mt5.TIMEFRAME_M1, dt.datetime.fromtimestamp(since_ts, dt.timezone.utc),
+                                        dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=5))
+        except Exception:
+            bars = None
+        if bars is None or len(bars) == 0 or not sig.entry:
+            return None
+        buy = sig.side == "BUY"
+        tp1 = next((t for t in sig.tps if t), None)
+        near = float(self._rule("miss_near_pips", 10) or 10) * self._pip(sym)
+        came_near = False
+        for b in bars:                       # time order: pehle entry ke paas aaya, phir TP1 = miss
+            lo, hi = float(b["low"]), float(b["high"])
+            if (buy and lo <= sig.entry) or (not buy and hi >= sig.entry):
+                return "TRIGGERED"
+            if (buy and lo <= sig.entry + near) or (not buy and hi >= sig.entry - near):
+                came_near = True
+            if came_near and tp1 and ((buy and hi >= tp1) or (not buy and lo <= tp1)):
+                return "MISSED"
+        return None
+
+    def open_signal(self, sig, msg_id, lot=None, label=None, from_waiting=False, meta=None, since_ts=None):
         label = label or f"tg{msg_id}"
         if meta:
             self._set_meta(label, meta)
         meta = self.register.get(label) or {}
         sym = self.broker_symbol(sig.symbol)
         if not sym:
-            self._reg(label, "SKIP", sig, None, "symbol nahi mila")
+            self._reg(label, "SKIP", sig, None, "symbol not found")
             return
         if not from_waiting and meta.get("num"):
             old = self.find_label(meta.get("channel"), meta.get("num"))
             if old and old != label:
-                log.warning("%s: channel ka signal #%s pehle aa chuka hai (%s). Repost, dobara nahi lagaya.",
+                log.warning("%s: channel signal #%s already received (%s). Repost, not placed again.",
                             label, meta.get("num"), old)
                 self._reg(label, "DUPLICATE", sig, sym, f"#{meta.get('num')} = {old}")
                 return
         if self.cfg["REQUIRE_SL"] and sig.sl is None:
-            log.warning("SL nahi diya gaya, signal skip: %s", sig)
-            self._reg(label, "SKIP", sig, sym, "SL nahi tha")
+            log.warning("No SL given, signal skipped: %s", sig)
+            self._reg(label, "SKIP", sig, sym, "no SL")
             return
+        if since_ts and sig.entry and mt5 and self.connected:
+            moved = self._already_moved(sym, sig, since_ts)
+            if moved == "TRIGGERED":
+                log.info("%s: old signal, entry %s was already hit before. Skipped.", label, sig.entry)
+                self._reg(label, "PAST", sig, sym, "entry already hit before app saw it")
+                return
+            if moved == "MISSED":
+                log.info("%s: old signal, price already reached TP1 without entry. Skipped (missed).", label)
+                self._reg(label, "MISSED", sig, sym, "TP1 reached before entry")
+                return
         if not from_waiting and sig.entry and self._is_duplicate(sym, sig, label):
-            log.warning("%s: yeh signal (%s %s @ %s) pehle se WAITING/laga hua hai. Dobara nahi lagaya.",
+            log.warning("%s: this signal (%s %s @ %s) is already WAITING/placed. Not placed again.",
                         label, sig.side, sym, sig.entry)
-            self._reg(label, "DUPLICATE", sig, sym, "pehle se laga/waiting")
+            self._reg(label, "DUPLICATE", sig, sym, "already placed/waiting")
             return
         n = max(1, self.cfg["MAX_TPS"])
         if self._rule("single_trade_tp1", False):  # sirf ek trade, TP1 par, poora lot
@@ -341,11 +375,11 @@ class Trader:
             info = mt5.symbol_info(sym)
             spread_pts = (tick.ask - tick.bid) / info.point
             if self.cfg["MAX_SPREAD_POINTS"] and spread_pts > self.cfg["MAX_SPREAD_POINTS"]:
-                log.warning("Spread %.0f points zyada hai, skip.", spread_pts)
+                log.warning("Spread %.0f points too high, skipped.", spread_pts)
                 return
             market = tick.ask if sig.side == "BUY" else tick.bid
             if sig.entry and abs(market - sig.entry) / market > 0.1:
-                log.warning("%s: entry %s market %.2f se 10%% se zyada door hai, yeh signal nahi lagta. Skip.",
+                log.warning("%s: entry %s is more than 10%% from market %.2f, not a valid signal. Skipped.",
                             label, sig.entry, market)
                 return
         else:
@@ -359,15 +393,15 @@ class Trader:
             in_range = sig.entry_range and sig.entry_range[0] <= market <= sig.entry_range[1]
             if dev > self.cfg["MAX_ENTRY_DEVIATION"] and not in_range:
                 if self.cfg["FAR_ENTRY_ACTION"] == "SKIP":
-                    log.warning("Price %.5f entry %.5f se door hai, skip.", market, sig.entry)
+                    log.warning("Price %.5f is far from entry %.5f, skipped.", market, sig.entry)
                     return
                 kind = "LIMIT" if ((sig.side == "BUY") == (market > sig.entry)) else "STOP"
         if kind != "MARKET" and sig.entry:
             buy = sig.side == "BUY"
             # Price pehle hi SL ke paar hai: signal bekaar
             if mt5 and self.connected and sig.sl and ((buy and market <= sig.sl) or (not buy and market >= sig.sl)):
-                log.warning("%s: price %.5f SL %.5f ke paar ja chuka hai, signal skip.", label, market, sig.sl)
-                self._reg(label, "SKIP", sig, sym, "price SL ke paar")
+                log.warning("%s: price %.5f is already beyond SL %.5f, signal skipped.", label, market, sig.sl)
+                self._reg(label, "SKIP", sig, sym, "price beyond SL")
                 return
             # 150 pips wala rule: price door ho to MT5 mein order mat lagao, app mein WAITING rakho
             within = float(self._rule("place_within_pips", 0) or 0)
@@ -376,13 +410,13 @@ class Trader:
                 dist = abs(market - sig.entry) / self._pip(sym)
                 if dist > within or news_now:
                     if news_now:
-                        log.info("%s: news ka waqt hai (%s), order baad mein lagega.", label, news_now)
+                        log.info("%s: news time (%s), order will be placed later.", label, news_now)
                     import dataclasses
                     self.waiting.append({"label": label, "msg_id": msg_id, "lot": lot, "symbol": sym,
                                          "sig": dataclasses.asdict(sig), "created": time.strftime("%Y-%m-%d %H:%M")})
                     self._save_waiting()
                     self._reg(label, "WAITING", sig, sym, "news" if news_now else f"{dist:.0f} pips door")
-                    log.info("%s WAITING: %s %s entry %s, price abhi %.0f pips door. %s pips paas aane par order lagega.",
+                    log.info("%s WAITING: %s %s entry %s, price is %.0f pips away. Order will be placed within %s pips.",
                              label, sig.side, sym, sig.entry, dist, int(within))
                     return
             in_zone = sig.entry_range and sig.entry_range[0] <= market <= sig.entry_range[1]
@@ -390,7 +424,7 @@ class Trader:
             already = (kind == "LIMIT" and ((buy and market <= sig.entry) or (not buy and market >= sig.entry))) \
                 or (kind == "STOP" and ((buy and market >= sig.entry) or (not buy and market <= sig.entry)))
             if mt5 and (in_zone or already):
-                log.info("Price %.5f zone/entry par pehle hi hai, market order lag raha hai.", market)
+                log.info("Price %.5f is already at zone/entry, placing market order.", market)
                 kind = "MARKET"
         if kind != "MARKET":
             price = sig.entry
@@ -436,7 +470,7 @@ class Trader:
         if tickets:
             self._reg(label, "PENDING" if kind != "MARKET" else "OPEN", sig, sym)
         elif not self.dry:
-            self._reg(label, "FAIL", sig, sym, "MT5 ne order nahi liya")
+            self._reg(label, "FAIL", sig, sym, "MT5 rejected the order")
         if tickets:
             first_tp = next((x for x in tps if x), None)
             self.state[str(msg_id)] = {"symbol": sym, "entry": price, "tickets": tickets, "side": sig.side,
@@ -470,20 +504,20 @@ class Trader:
         elif not self.cfg["COMMAND_APPLIES_TO_ALL"]:
             # Channels follow-up mein sirf "#28 GOLD" ya "XAUUSD:17" likhte hain, reply nahi karte.
             # Sirf symbol se sab GOLD trades band/BE karna khatarnak hai, is liye skip.
-            log.warning("Command %s kis signal ke liye hai pata nahi (reply nahi). Skip, koi trade nahi chheda.", cmd.action)
+            log.warning("Command %s: unknown target signal (no reply). Skipped, no trade touched.", cmd.action)
             return [], []
         elif sym:
             poss = [p for p in poss if p.symbol == sym]
             ords = [o for o in ords if o.symbol == sym]
         elif cmd.action != "CLOSE_ALL":
-            log.warning("Command %s kis trade ke liye hai pata nahi (na reply, na symbol). Skip.", cmd.action)
+            log.warning("Command %s: unknown target trade (no reply, no symbol). Skipped.", cmd.action)
             return [], []
         return poss, ords
 
     def handle_command(self, cmd, reply_to=None):
         log.info("Command: %s (reply_to=%s)", cmd, reply_to)
         if self.dry:
-            log.info("[DRY RUN] command apply hota: %s", cmd)
+            log.info("[DRY RUN] would apply command: %s", cmd)
             return
         poss, ords = self._target_positions(cmd, reply_to)
         for p in poss:
@@ -533,7 +567,7 @@ class Trader:
             market = tick.ask if sig.side == "BUY" else tick.bid
             dist = abs(market - sig.entry) / self._pip(w["symbol"])
             if within <= 0 or dist <= within:
-                log.info("%s: price ab %.0f pips door hai, order lag raha hai.", w["label"], dist)
+                log.info("%s: price now %.0f pips away, placing order.", w["label"], dist)
                 self.open_signal(sig, w["msg_id"], w.get("lot"), w["label"], from_waiting=True)
             else:
                 keep.append(w)
@@ -544,8 +578,8 @@ class Trader:
     def cancel_waiting(self, label):
         self.waiting = [w for w in self.waiting if w["label"] != label]
         self._save_waiting()
-        log.info("%s WAITING se hata diya.", label)
-        self._reg(label, "CANCELLED", note="haath se cancel")
+        log.info("%s removed from WAITING.", label)
+        self._reg(label, "CANCELLED", note="cancelled manually")
 
     # ---------------- trade miss ----------------
     def check_missed(self):
@@ -577,14 +611,14 @@ class Trader:
                 continue
             hit = tick.bid >= info["tp1"] if info["side"] == "BUY" else tick.ask <= info["tp1"]
             if hit and info.get("near_seen", True):
-                log.warning("Trade miss: %s %s entry %s laga nahi aur price TP1 %s tak chala gaya. "
+                log.warning("Trade missed: %s %s entry %s not filled and price reached TP1 %s. "
                             "%d pending order(s) cancel.", info["side"], info["symbol"], info["entry"],
                             info["tp1"], len(mine))
                 for o in mine:
                     self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
                 info["pending"] = False
                 info["missed"] = True
-                self._reg(info.get("label"), "MISSED", note="entry nahi lagi, price TP1 tak gaya")
+                self._reg(info.get("label"), "MISSED", note="entry not filled, price reached TP1")
                 changed = True
         if changed:
             self._save()
@@ -611,7 +645,7 @@ class Trader:
                 r = self._send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
                                 "sl": p.price_open, "tp": p.tp, "magic": self.cfg["MAGIC"]})
                 if r:
-                    log.info("Breakeven: %s %s +%.0f pips, SL entry %s par", "BUY" if buy else "SELL",
+                    log.info("Breakeven: %s %s +%.0f pips, SL moved to entry %s", "BUY" if buy else "SELL",
                              p.symbol, gain, p.price_open)
 
     # ---------------- channel follow-ups ----------------
@@ -638,7 +672,7 @@ class Trader:
             self.waiting = [w for w in self.waiting if w.get("label") != label]
             if len(self.waiting) != before:
                 self._save_waiting()
-                log.info("%s WAITING se hata diya.", label)
+                log.info("%s removed from WAITING.", label)
         if self.dry:
             self._reg(label, "INVALID" if action == "INVALID" else (self.register.get(label) or {}).get("status", ""),
                       note=f"channel: {action} (dry run)")
@@ -656,20 +690,20 @@ class Trader:
             if action == "EXIT_BE":
                 if in_profit:
                     self._close(p, p.volume)
-                    log.info("%s: profit mein tha, band kar diya (exit at BE).", label)
+                    log.info("%s: in profit, closed (exit at BE).", label)
                 else:
                     self._send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
                                 "sl": p.sl, "tp": p.price_open, "magic": self.cfg["MAGIC"]})
-                    log.info("%s: TP entry par rakh diya, breakeven par band hoga.", label)
+                    log.info("%s: TP set to entry, will close at breakeven.", label)
             elif action == "BE":
                 if in_profit and p.sl != p.price_open:
                     self._send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
                                 "sl": p.price_open, "tp": p.tp, "magic": self.cfg["MAGIC"]})
-                    log.info("%s: SL breakeven par.", label)
+                    log.info("%s: SL moved to breakeven.", label)
                 elif not in_profit:
-                    log.info("%s: abhi profit mein nahi, BE nahi ho sakta (SL wahi).", label)
+                    log.info("%s: not in profit yet, cannot move to BE (SL unchanged).", label)
             elif action == "INVALID":
-                log.info("%s: trade pehle se chal raha hai, INVALID sirf pending par lagta hai. Trade chalne diya.", label)
+                log.info("%s: trade already running, INVALID only applies to pending. Trade left open.", label)
         if action == "INVALID" and not poss:
             self._reg(label, "INVALID", note="channel ne invalid / delete limit kaha")
         elif action == "EXIT_BE" and not poss:
@@ -697,9 +731,9 @@ class Trader:
                 self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
             for p in poss:
                 self._close(p, p.volume)
-        self._reg(label, "CANCELLED" if not poss else "CLOSED", note="haath se band (web/app)")
-        log.warning("%s haath se band: %d trade, %d pending.", label, len(poss), len(ords))
-        return f"{label}: {len(poss)} trade + {len(ords)} pending band"
+        self._reg(label, "CANCELLED" if not poss else "CLOSED", note="closed manually (web/app)")
+        log.warning("%s closed manually: %d trade(s), %d pending.", label, len(poss), len(ords))
+        return f"{label}: {len(poss)} trade(s) + {len(ords)} pending closed"
 
     def close_all_bot(self):
         n = len(self.waiting)
@@ -708,15 +742,15 @@ class Trader:
         self.waiting = []
         self._save_waiting()
         if self.dry or not (mt5 and self.connected):
-            return f"{n} waiting hataye (MT5 band / dry run)"
+            return f"{n} waiting removed (MT5 off / dry run)"
         ords = [o for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]]
         poss = [p for p in (mt5.positions_get() or []) if p.magic == self.cfg["MAGIC"]]
         for o in ords:
             self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
         for p in poss:
             self._close(p, p.volume)
-        log.warning("CLOSE ALL (web/app): %d trade, %d pending, %d waiting band.", len(poss), len(ords), n)
-        return f"{len(poss)} trade + {len(ords)} pending + {n} waiting band"
+        log.warning("CLOSE ALL (web/app): %d trade(s), %d pending, %d waiting closed.", len(poss), len(ords), n)
+        return f"{len(poss)} trade(s) + {len(ords)} pending + {n} waiting closed"
 
     # ---------------- weekend (Friday clean, Monday 02:00 UTC) ----------------
     def market_closed(self):
@@ -762,7 +796,7 @@ class Trader:
                     self._reg(st.get("label"), "FRIDAY CLEAN", note="weekend: limit delete")
                 st["pending"] = False
             self._save()
-        log.warning("FRIDAY CLEAN: %d pending order + %d waiting delete. Naye orders Monday %s UTC ke baad.",
+        log.warning("FRIDAY CLEAN: %d pending order(s) + %d waiting deleted. New orders after Monday %s UTC.",
                     m, n, self._rule("monday_open_utc", "02:00"))
 
     # ---------------- results (setup accuracy ke liye) ----------------
@@ -784,7 +818,7 @@ class Trader:
             status = (self.register.get(lb) or {}).get("status", "")
             if tk & live_p:
                 if status == "PENDING":
-                    self._reg(lb, "OPEN", note="entry lag gayi")
+                    self._reg(lb, "OPEN", note="entry filled")
                 continue
             if tk & live_o:
                 continue
@@ -808,9 +842,9 @@ class Trader:
                 r["result"], r["pnl"] = res, round(pnl, 2)
                 self.register[lb] = r
                 self._reg(lb, f"CLOSED {res}", note=f"P/L {pnl:+.2f}")
-                log.info("%s: trade band, result %s (%+.2f)", lb, res, pnl)
+                log.info("%s: trade closed, result %s (%+.2f)", lb, res, pnl)
             elif status == "PENDING":
-                self._reg(lb, "CANCELLED", note="order MT5 mein nahi raha")
+                self._reg(lb, "CANCELLED", note="order no longer in MT5")
             st["done"] = True
             changed = True
         if changed:

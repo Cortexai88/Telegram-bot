@@ -50,7 +50,7 @@ def check():
 def download_and_restart(url, progress=None):
     """Nayi exe download karo, aur ek chhoti .bat se purani ko replace karke app dobara kholo."""
     if not getattr(sys, "frozen", False):
-        raise RuntimeError("Update sirf .exe version mein khud install hota hai.")
+        raise RuntimeError("Auto-update only works in the .exe version.")
     exe = sys.executable
     new = exe + ".new"
     req = urllib.request.Request(url, headers={"User-Agent": UA["User-Agent"]})
@@ -72,7 +72,7 @@ def download_and_restart(url, progress=None):
                 next_log += 0.25
     if os.path.getsize(new) < 1_000_000:
         os.remove(new)
-        raise RuntimeError("Download adhoori hai, baad mein dobara try karein.")
+        raise RuntimeError("Download incomplete, please try again later.")
     swap_and_restart(new)
     os._exit(0)
 
@@ -114,4 +114,4 @@ del "%~f0"
         subprocess.Popen(["cmd", "/c", bat], creationflags=flags, env=clean, close_fds=True)
     except OSError:   # job breakaway allowed na ho
         subprocess.Popen(["cmd", "/c", bat], creationflags=0x00000008 | 0x00000200, env=clean, close_fds=True)
-    log.info("Update download ho gaya, app dobara khul rahi hai...")
+    log.info("Update downloaded, restarting the app...")

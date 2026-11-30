@@ -55,7 +55,7 @@ class CloudSync:
         if not repo and not tok:
             return None, None
         if not repo or not tok:
-            self._problem("Cloud sync: Settings mein repo aur token dono bharein.")
+            self._problem("Cloud sync: enter both repo and token in Settings.")
             return None, None
         if "/" not in repo:                   # sirf "fx-bot-logs" likha: owner token se pata karo
             if not self.owner:
@@ -64,11 +64,11 @@ class CloudSync:
                 except Exception:
                     self.owner = None
             if not self.owner:
-                self._problem("Cloud sync: repo poora likhein, e.g. Cortexai88/fx-bot-logs")
+                self._problem("Cloud sync: enter the full repo, e.g. Cortexai88/fx-bot-logs")
                 return None, None
             repo = f"{self.owner}/{repo}"
         if repo.count("/") != 1:
-            self._problem(f"Cloud sync: repo naam galat hai ({repo}). Aisa likhein: Cortexai88/fx-bot-logs")
+            self._problem(f"Cloud sync: invalid repo name ({repo}). Use: Cortexai88/fx-bot-logs")
             return None, None
         return repo, tok
 
@@ -90,7 +90,7 @@ class CloudSync:
                     self.check_commands(repo, tok)
                     self.push_all(repo, tok)
                     if self.status != "ON":
-                        log.info("Cloud sync ON: %s (har %s second)", repo, INTERVAL)
+                        log.info("Cloud sync ON: %s (every %s seconds)", repo, INTERVAL)
                     self.status = "ON"
                     self._last_problem = ""
                     self.last_ok = time.time()
@@ -99,11 +99,11 @@ class CloudSync:
                     self.status = "Error"
                     msg = str(e)
                     if "401" in msg:
-                        msg = "token ghalat, delete ya expire ho chuka (401). Naya token Settings mein paste karein."
+                        msg = "token invalid, deleted or expired (401). Paste a new token in Settings."
                     elif "403" in msg or "404" in msg:
-                        msg += " | Token mein fx-bot-logs repo + Contents: Read and write zaroori hai."
+                        msg += " | The token needs the fx-bot-logs repo + Contents: Read and write."
                     if msg != self._last_problem:
-                        log.warning("Cloud sync nahi hua: %s", msg)
+                        log.warning("Cloud sync failed: %s", msg)
                         self._last_problem = msg
             elif self.status != "Error":
                 self.status = "Off"
@@ -130,7 +130,7 @@ class CloudSync:
                 sha = self._api("GET", url, tok).get("sha")
             except urllib.error.HTTPError as e:
                 if e.code != 404:
-                    raise RuntimeError(f"GitHub {e.code} (repo naam ya token check karein)")
+                    raise RuntimeError(f"GitHub {e.code} (check repo name or token)")
                 sha = None
         body = {"message": f"sync {path}", "content": base64.b64encode(text.encode("utf-8")).decode()}
         if sha:
@@ -139,7 +139,7 @@ class CloudSync:
             res = self._api("PUT", url, tok, body)
         except urllib.error.HTTPError as e:
             self.shas.pop(path, None)          # sha purani ho to agli baar dobara lo
-            raise RuntimeError(f"GitHub {e.code} (token ko is repo par Contents: Read and write chahiye)")
+            raise RuntimeError(f"GitHub {e.code} (token needs Contents: Read and write on this repo)")
         self.shas[path] = res.get("content", {}).get("sha")
         self.hashes[path] = h
         self.pushed[path] = time.time()
@@ -225,7 +225,7 @@ class CloudSync:
         except (TypeError, ValueError):
             age = 0
         if age > 600:                      # 10 minute se purana command: mat chalao
-            self.last_cmd = {"id": cid, "cmd": c.get("cmd"), "result": "purana command, nahi chala"}
+            self.last_cmd = {"id": cid, "cmd": c.get("cmd"), "result": "old command, skipped"}
             return
         res = self.run_command(str(c.get("cmd") or ""), c.get("value"))
         log.info("Mobile command: %s %s -> %s", c.get("cmd"), c.get("value", ""), res)
@@ -239,13 +239,13 @@ class CloudSync:
         ui = lambda fn: a.root.after(0, fn)          # GUI thread par chalao
         if cmd == "start":
             ui(e.start)
-            return "Start ho raha hai"
+            return "Starting"
         if cmd == "stop":
             ui(e.stop)
-            return "Band kar diya"
+            return "Stopped"
         if cmd == "restart":
             ui(e.restart)
-            return "Restart ho raha hai"
+            return "Restarting"
         if cmd == "dry_run":
             on = str(value).lower() in ("1", "true", "on", "yes")
             set_env("DRY_RUN", "true" if on else "false")
@@ -256,9 +256,9 @@ class CloudSync:
             try:
                 lot = round(float(value), 2)
             except (TypeError, ValueError):
-                return "lot number nahi hai"
+                return "lot is not a number"
             if not 0.01 <= lot <= 5:
-                return "lot 0.01 se 5 ke beech ho"
+                return "lot must be between 0.01 and 5"
             set_env("FIXED_LOT", str(lot))
             if e.running:
                 ui(e.restart)
@@ -266,7 +266,7 @@ class CloudSync:
         if cmd == "test_trade":
             t = e.trader
             if not t:
-                return "bot band hai"
+                return "bot is off"
             return t.test_trade()
         if cmd == "news_pause":
             try:
@@ -274,23 +274,28 @@ class CloudSync:
             except (TypeError, ValueError):
                 mins = 60
             a.news.manual_until = time.time() + mins * 60
-            return f"{mins} minute ke liye news pause ON" if mins else "news pause OFF"
+            return f"News pause ON for {mins} minutes" if mins else "news pause OFF"
         if cmd == "cancel_waiting":
             t = e.trader
             if not t:
-                return "bot band hai"
+                return "bot is off"
             t.cancel_waiting(str(value))
-            return f"{value} waiting se hata diya"
+            return f"{value} removed from waiting"
         if cmd == "close_label":           # ek signal ka trade / pending order band
             t = e.trader
             if not t:
-                return "bot band hai"
+                return "bot is off"
             return t.close_label(str(value))
         if cmd == "close_all":             # bot ke sab trades + pending + waiting band
             t = e.trader
             if not t:
-                return "bot band hai"
+                return "bot is off"
             return t.close_all_bot()
+        if cmd == "backfill":             # pichle X ghante ke signals dobara check (jo trigger nahi huay)
+            if not (e.running and getattr(e, "backfill", None)):
+                return "bot is off"
+            e.backfill(value or None)
+            return f"checking earlier signals ({value or 'today'}{'h' if value else ''})"
         if cmd == "rules_refresh":
             a.rules.refresh(force=True)
             return f"rules v{a.rules.version} load"
@@ -298,9 +303,9 @@ class CloudSync:
             import updater
             info = updater.check()
             if not info:
-                return "pehle se latest version hai"
+                return "already on the latest version"
             ver, url, _ = info
-            log.warning("Web se update: v%s download ho rahi hai, app restart hogi.", ver)
+            log.warning("Web update: downloading v%s, app will restart.", ver)
             ui(e.stop)
 
             def work():
@@ -310,8 +315,8 @@ class CloudSync:
                     log.error("Web update fail: %s", ex)
                     ui(e.start)
             threading.Thread(target=work, daemon=True).start()
-            return f"v{ver} update shuru, 1-2 minute mein app wapas aayegi"
-        return f"command samajh nahi aaya: {cmd}"
+            return f"Updating to v{ver}, app back in 1-2 minutes"
+        return f"unknown command: {cmd}"
 
 
 def _load_reg():
