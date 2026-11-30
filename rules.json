@@ -1,5 +1,5 @@
 {
-  "version": "7",
+  "version": "8",
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -20,7 +20,7 @@
   "zone_entry": "near",
   "cancel_if_tp1_before_entry": true,
   "breakeven_after_pips": 70,
-  "place_within_pips": 150,
+  "place_within_pips": 100,
   "miss_near_pips": 10,
   "single_trade_tp1": true,
   "channel_labels": {

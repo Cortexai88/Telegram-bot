@@ -138,6 +138,22 @@ class Trader:
         log.info("Order OK ticket=%s %s", res.order, req.get("comment"))
         return res.order
 
+    def _is_duplicate(self, sym, sig):
+        """Channel ne wohi signal dobara bheja (repost)? Wohi symbol + side + entry WAITING ya MT5 mein ho to True."""
+        same = lambda s2, side, entry: s2 == sym and side == sig.side and entry is not None \
+            and abs(float(entry) - float(sig.entry)) < 0.05
+        for w in self.waiting:
+            if same(w["symbol"], w["sig"].get("side"), w["sig"].get("entry")):
+                return True
+        if not (mt5 and self.connected):
+            return False
+        live = {o.ticket for o in (mt5.orders_get() or [])} | \
+            {p.ticket for p in (mt5.positions_get() or [])} | {p.identifier for p in (mt5.positions_get() or [])}
+        for st in self.state.values():
+            if same(st.get("symbol"), st.get("side"), st.get("entry")) and set(st.get("tickets", [])) & live:
+                return True
+        return False
+
     # ---------------- test trade (sirf DEMO) ----------------
     def test_trade(self, symbol="XAUUSD", lot=0.01, pips=100):
         """Check karne ke liye ek chhota market BUY, SL/TP +-100 pips. REAL account par kabhi nahi."""
@@ -170,6 +186,10 @@ class Trader:
             return
         if self.cfg["REQUIRE_SL"] and sig.sl is None:
             log.warning("SL nahi diya gaya, signal skip: %s", sig)
+            return
+        if not from_waiting and sig.entry and self._is_duplicate(sym, sig):
+            log.warning("%s: yeh signal (%s %s @ %s) pehle se WAITING/laga hua hai. Dobara nahi lagaya.",
+                        label, sig.side, sym, sig.entry)
             return
         n = max(1, self.cfg["MAX_TPS"])
         if self._rule("single_trade_tp1", False):  # sirf ek trade, TP1 par, poora lot

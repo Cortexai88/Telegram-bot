@@ -1,3 +1,3 @@
-VERSION = "1.5.4"
+VERSION = "1.5.5"
 # GitHub repo jahan se updates aur signal rules aate hain (owner/naam). .env mein UPDATE_REPO se badal sakte hain.
 DEFAULT_REPO = "Cortexai88/Telegram-bot"
