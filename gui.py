@@ -43,6 +43,21 @@ if "--selftest" in sys.argv:
     open(os.path.join(_dir, "selftest.txt"), "w").write("\n".join(_out))
     sys.exit(1 if any(x.startswith("FAIL") for x in _out) else 0)
 
+if os.name == "nt" and getattr(sys, "frozen", False):
+    # Sirf EK app chale: do app ek saath chalein to Telegram session lock hota hai aur orders double ho sakte hain.
+    import ctypes
+    _k32 = ctypes.windll.kernel32
+    for _i in range(20):                       # update ke baad purani app band hone tak thora intezar
+        _MUTEX = _k32.CreateMutexW(None, False, "Local\\FxSignalBot_single_instance")
+        if _k32.GetLastError() != 183:         # 183 = ERROR_ALREADY_EXISTS
+            break
+        _k32.CloseHandle(_MUTEX)
+        time.sleep(1)
+    else:
+        ctypes.windll.user32.MessageBoxW(None, "FxSignalBot is already running.\n\nOnly one copy can run at a time. "
+                                         "Check the taskbar or Task Manager.", "FxSignalBot", 0x40)
+        sys.exit(0)
+
 import customtkinter as ctk
 
 import bot  # noqa: F401  (.env helpers, config, base folder)
