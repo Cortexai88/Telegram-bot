@@ -173,6 +173,10 @@ DEFAULT_PIP = {"XAUUSD": 0.1, "XAGUSD": 0.01, "US30": 1.0, "NAS100": 1.0, "SPX50
 
 
 def pip_size(symbol, overrides=None):
+    # Broker suffix hatao: XAUUSDc / XAUUSDm / XAUUSD.a -> XAUUSD
+    m = re.match(r"([A-Z]{6})[A-Za-z.+_]{0,3}$", symbol or "")
+    if m and symbol not in (overrides or {}) and symbol not in DEFAULT_PIP:
+        symbol = m.group(1)
     if overrides and symbol in overrides:
         return float(overrides[symbol])
     if symbol in DEFAULT_PIP:

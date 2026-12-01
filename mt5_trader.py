@@ -635,8 +635,7 @@ class Trader:
             buy = p.type == mt5.POSITION_TYPE_BUY
             if p.sl and ((buy and p.sl >= p.price_open) or (not buy and p.sl <= p.price_open)):
                 continue                                    # pehle hi breakeven ya behtar
-            base = p.symbol[: -len(self.cfg["SYMBOL_SUFFIX"])] if self.cfg["SYMBOL_SUFFIX"] else p.symbol
-            pip = pip_size(base, pip_sizes)
+            pip = self._pip(p.symbol)
             tick = mt5.symbol_info_tick(p.symbol)
             if not tick:
                 continue
