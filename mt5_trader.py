@@ -247,7 +247,7 @@ class Trader:
         cut = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - days * 86400))
         hits = [r for r in self.register.values() if isinstance(r, dict) and r.get("channel") == channel
                 and str(r.get("num")) == str(num) and str(r.get("created", "")) >= cut
-                and r.get("status") not in ("DUPLICATE",)]
+                and r.get("status") not in ("DUPLICATE", "SKIP", "FAIL")]
         hits.sort(key=lambda r: r.get("created", ""))
         return hits[-1]["label"] if hits else None
 

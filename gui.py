@@ -238,12 +238,17 @@ class BotEngine:
 
         seen = load_seen()
 
+        # Jo signal sirf "symbol not found" (setting ki ghalti) se skip hua, woh dobara try ho sakta hai
+        retry = {(r.get("channel"), str(r.get("num"))) for r in self.trader.register.values()
+                 if isinstance(r, dict) and r.get("status") == "SKIP" and r.get("num")
+                 and str(r.get("note", "")).startswith("symbol")}
+
         def process(text, msg_id, title, reply_to=None, when=None, backfill=False):
             """Ek channel message: signal / follow-up / command. Live aur backfill dono yahi use karte hain."""
             rules = self.app.rules
             chan = rules.label_prefix(title)
             key = f"{chan}:{msg_id}"
-            if key in seen:
+            if key in seen and not (backfill and (chan, str(signal_number(text))) in retry):
                 return
             seen.add(key)
             save_seen(seen)
@@ -323,7 +328,8 @@ class BotEngine:
                 except Exception as ex:
                     log.warning("Could not read old messages (%s): %s", nm, ex)
             msgs.sort()
-            new = [x for x in msgs if f"{self.app.rules.label_prefix(x[2])}:{x[1]}" not in seen]
+            new = [x for x in msgs if f"{self.app.rules.label_prefix(x[2])}:{x[1]}" not in seen
+                   or (self.app.rules.label_prefix(x[2]), str(signal_number(x[3]))) in retry]
             if new:
                 log.info("Checking %d earlier message(s) since %s UTC for untriggered signals...", len(new),
                          since.strftime("%Y-%m-%d %H:%M"))
