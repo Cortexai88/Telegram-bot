@@ -277,6 +277,7 @@ const symName = s => /^XAU/i.test(String(s||'')) ? 'Gold' : String(s||'');
 function sigName(label, sym){
   const r = regMap[label] || {}, ch = r.channel || String(label||'').split('-')[0];
   if (!r.num) return label;
+  if (ch === 'ECLASS') return `E Class: ${r.symbol || sym || 'XAUUSD'} ${r.num}`;
   return `${CH_NAME[ch] || ch}: #${r.num} ${symName(r.symbol || sym)}`;
 }
 const chIcon = l => /^DFC/.test(l||'') ? '<span class="chb" style="background:#e8b84a">$</span>' : /^ECLASS/.test(l||'') ? '<span class="chb" style="background:#60a5fa">E</span>' : /^TEST/.test(l||'') ? '<span class="chb" style="background:#8a94a6">T</span>' : '';
