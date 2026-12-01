@@ -153,7 +153,12 @@ class BotEngine:
 
         def wait_then_start():
             if self.thread:
-                self.thread.join(timeout=20)
+                self.thread.join(timeout=30)
+            if self.thread and self.thread.is_alive():
+                # Purana Telegram thread band nahi hua (session lock): poori app dobara kholo
+                log.warning("Bot did not stop cleanly, restarting the whole app...")
+                self.app.root.after(0, relaunch_app)
+                return
             self.app.root.after(0, self.start)
         threading.Thread(target=wait_then_start, daemon=True).start()
 
@@ -405,6 +410,20 @@ class BotEngine:
         log.info("Bot running. Channel: %s | DRY_RUN=%s", self.channel_names, cfg["DRY_RUN"])
         await self.client.run_until_disconnected()
 
+
+def relaunch_app():
+    """Nayi copy kholo aur ye band karo (single-instance lock nayi copy 20s tak intezar karti hai)."""
+    if not getattr(sys, "frozen", False):
+        log.error("Restart failed: please close and reopen the app.")
+        return
+    env2 = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI", "_MEI"))}
+    env2["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    flags = 0x01000000 | 0x00000008 | 0x00000200
+    try:
+        subprocess.Popen([sys.executable], creationflags=flags, env=env2, close_fds=True)
+    except OSError:
+        subprocess.Popen([sys.executable], creationflags=0x00000008 | 0x00000200, env=env2, close_fds=True)
+    os._exit(0)
 
 SEEN_FILE = "seen_msgs.json"
 
