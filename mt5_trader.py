@@ -560,6 +560,10 @@ class Trader:
             if d.get("entry_range"):
                 d["entry_range"] = tuple(d["entry_range"])
             sig = Signal(**d)
+            bs = self.broker_symbol(w["symbol"]) if not mt5.symbol_info(w["symbol"]) else w["symbol"]
+            if bs and bs != w["symbol"]:              # account badla (demo XAUUSD -> cent XAUUSDc)
+                w["symbol"] = bs
+                self._save_waiting()
             tick = mt5.symbol_info_tick(w["symbol"])
             if not tick:
                 keep.append(w)
@@ -883,9 +887,13 @@ class Trader:
             rows = list(self.session_log)
         shown = {r.get("label") for r in rows} | {w.get("label") for w in self.waiting}
         today = time.strftime("%Y-%m-%d")
+        redone = {(r.get("channel"), str(r.get("num"))) for r in self.register.values()
+                  if isinstance(r, dict) and r.get("num") and r.get("status") not in ("SKIP", "DUPLICATE")}
         for lb, r in self.register.items():
-            if lb in shown or r.get("status") in ("WAITING", "PENDING", "OPEN"):
+            if lb in shown or r.get("status") in ("WAITING", "PENDING", "OPEN", "DUPLICATE"):
                 continue
+            if r.get("status") == "SKIP" and (r.get("channel"), str(r.get("num"))) in redone:
+                continue                                    # baad mein dobara laga, purana skip mat dikhao
             if not str(r.get("updated", "")).startswith(today):
                 continue
             rows.append({"label": lb, "time": str(r.get("updated", ""))[-5:], "symbol": r.get("symbol", "-"),
