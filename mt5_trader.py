@@ -88,7 +88,7 @@ class Trader:
         if not mt5:
             return base + suf
         cands = []
-        for c in (base + suf, base, base + "m", base + ".", base + "+", base + ".a"):
+        for c in (base + suf, base, base + "m", base + "c", base + ".", base + "+", base + ".a"):
             if c not in cands:
                 cands.append(c)
         for c in cands:
@@ -894,20 +894,24 @@ class Trader:
                          "tp": r.get("tp"), "status": r.get("status", "")})
         for w in self.waiting:
             sg = w["sig"]
-            dist = ""
-            if self.market_closed():
-                dist = " (weekend)"
-            if mt5 and self.connected:
-                tick = mt5.symbol_info_tick(w["symbol"])
-                if tick and sg.get("entry"):
-                    px = tick.ask if sg["side"] == "BUY" else tick.bid
-                    dist = f" {abs(px - sg['entry']) / self._pip(w['symbol']):.0f}p"
+            dist = " (weekend)" if self.market_closed() else ""
             rows.append({"label": w["label"], "time": w["created"][-5:], "symbol": w["symbol"],
                          "side": sg["side"], "lot": w.get("lot") or "-", "price": sg.get("entry"),
                          "sl": sg.get("sl"), "tp": (sg.get("tps") or [None])[0], "status": "WAITING" + dist})
+        ticks = {}
         for r in rows:
             g = self.register.get(r.get("label")) or {}
             r["setup"] = g.get("setup") or "-"
+            r["dist"] = None
+            st = str(r.get("status", ""))
+            if mt5 and self.connected and r.get("price") and (st.startswith("WAITING") or st == "PENDING"):
+                sym = r.get("symbol")
+                if sym not in ticks:
+                    ticks[sym] = mt5.symbol_info_tick(sym)
+                tick = ticks[sym]
+                if tick:
+                    px = tick.ask if r.get("side") == "BUY" else tick.bid
+                    r["dist"] = int(round(abs(px - float(r["price"])) / self._pip(sym)))
         return rows
 
     def shutdown(self):

@@ -653,6 +653,8 @@ class App:
         for i, r in enumerate(reversed(rows)):
             side_c = GREEN_H if r["side"] == "BUY" else RED_H
             st = r["status"]
+            if r.get("dist") is not None:
+                st = f"{st} · {r['dist']}p away"
             st_c = AMBER if st == "DRY RUN" else BLUE if st in ("OPEN", "PENDING") else RED_H if st == "FAIL" else \
                 MUTED if st.startswith("WAITING") else \
                 (GREEN_H if "+" in st else RED_H)
