@@ -136,12 +136,30 @@ class Trader:
             else:
                 log.info("[DRY RUN] %s", req)
             return int(time.time() * 1000) % 10**9
+        if req.get("action") in (mt5.TRADE_ACTION_DEAL, mt5.TRADE_ACTION_PENDING) and not self.algo_ok():
+            self.last_fail = "Algo Trading OFF"
+            return None
         res = mt5.order_send(req)
+        self.last_fail = None if res is not None and res.retcode in (mt5.TRADE_RETCODE_DONE, mt5.TRADE_RETCODE_PLACED) \
+            else (getattr(res, "comment", "") or str(mt5.last_error()))
         if res is None or res.retcode not in (mt5.TRADE_RETCODE_DONE, mt5.TRADE_RETCODE_PLACED):
             log.error("Order fail: %s | %s", res, mt5.last_error())
             return None
         log.info("Order OK ticket=%s %s", res.order, req.get("comment"))
         return res.order
+
+    def algo_ok(self):
+        """MT5 ka 'Algo Trading' button ON hai? OFF ho to koi order nahi lagta (10027)."""
+        if self.dry or not (mt5 and self.connected):
+            return True
+        try:
+            ok = bool(mt5.terminal_info().trade_allowed)
+        except Exception:
+            return True
+        if not ok and time.time() - getattr(self, "_algo_warn", 0) > 300:
+            self._algo_warn = time.time()
+            log.error("MT5 'Algo Trading' button is OFF. No orders can be placed. Turn it ON in MT5 (top toolbar).")
+        return ok
 
     # ---------------- high impact news ----------------
     def news_active(self):
@@ -470,7 +488,7 @@ class Trader:
         if tickets:
             self._reg(label, "PENDING" if kind != "MARKET" else "OPEN", sig, sym)
         elif not self.dry:
-            self._reg(label, "FAIL", sig, sym, "MT5 rejected the order")
+            self._reg(label, "FAIL", sig, sym, "MT5 rejected the order: " + str(getattr(self, "last_fail", "") or ""))
         if tickets:
             first_tp = next((x for x in tps if x), None)
             self.state[str(msg_id)] = {"symbol": sym, "entry": price, "tickets": tickets, "side": sig.side,
@@ -571,8 +589,15 @@ class Trader:
             market = tick.ask if sig.side == "BUY" else tick.bid
             dist = abs(market - sig.entry) / self._pip(w["symbol"])
             if within <= 0 or dist <= within:
+                if not self.algo_ok() or time.time() < w.get("retry_after", 0):
+                    keep.append(w)
+                    continue
                 log.info("%s: price now %.0f pips away, placing order.", w["label"], dist)
                 self.open_signal(sig, w["msg_id"], w.get("lot"), w["label"], from_waiting=True)
+                if (self.register.get(w["label"]) or {}).get("status") == "FAIL":
+                    w["retry_after"] = time.time() + 60          # MT5 ne mana kiya: signal mat khoyo, 1 min baad dobara
+                    self._reg(w["label"], "WAITING", note=f"retry: {getattr(self, 'last_fail', '') or 'MT5 rejected'}")
+                    keep.append(w)
             else:
                 keep.append(w)
         if len(keep) != len(self.waiting):

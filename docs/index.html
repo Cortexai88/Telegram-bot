@@ -316,8 +316,9 @@ async function load(){
     + card('MetaTrader 5', mtOk?'Connected':'Off', mtOk?'var(--green)':'var(--red)', s.mt5, 'mt5')
     + card('Lot / rules', (s.lot||'-') + ' lot', 'var(--gold)', 'rules v' + (s.rules_version||'-'), 'lot');
   const nn = s.news_now, nx = (s.news_next || [])[0];
-  $('newsbox').innerHTML = nn ? `<div class="card" style="margin-top:10px;border-color:#f8717155"><div class="k"><span class="ci ci-news">${ICON.news}</span>NEWS NOW</div><div class="v" style="color:var(--red)">${esc(nn)}</div><div class="d">New orders paused, pending orders removed</div></div>`
-    : nx ? `<div class="card" style="margin-top:10px"><div class="k"><span class="ci ci-news">${ICON.news}</span>Next high-impact news</div><div class="v">${esc(nx.title || nx[0] || '')}</div><div class="d">${esc(nx.time || nx.date || nx[1] || '')}</div></div>` : '';
+  const algo = s.algo_off ? `<div class="card" style="margin-top:10px;border-color:#f87171;background:#f8717118"><div class="k"><span class="ci ci-news">${ICON.news}</span>MT5 ALGO TRADING IS OFF</div><div class="v" style="color:var(--red)">No orders can be placed</div><div class="d">Turn ON the "Algo Trading" button in MT5 on the VPS</div></div>` : '';
+  $('newsbox').innerHTML = algo + (nn ? `<div class="card" style="margin-top:10px;border-color:#f8717155"><div class="k"><span class="ci ci-news">${ICON.news}</span>NEWS NOW</div><div class="v" style="color:var(--red)">${esc(nn)}</div><div class="d">New orders paused, pending orders removed</div></div>`
+    : nx ? `<div class="card" style="margin-top:10px"><div class="k"><span class="ci ci-news">${ICON.news}</span>Next high-impact news</div><div class="v">${esc(nx.title || nx[0] || '')}</div><div class="d">${esc(nx.time || nx.date || nx[1] || '')}</div></div>` : '');
 
   const rows = (s.today||[]).slice().reverse();
   let pnl = 0, open = 0, pend = 0;

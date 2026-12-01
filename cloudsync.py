@@ -177,6 +177,7 @@ class CloudSync:
             "news_next": a.news.upcoming() if getattr(a, "news", None) else [],
             "setups": self._setups(),
             "market_closed": (t.market_closed() if t else None),
+            "algo_off": (not t.algo_ok()) if t else None,
         }
 
     def _setups(self):

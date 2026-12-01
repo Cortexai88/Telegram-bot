@@ -255,8 +255,9 @@ class BotEngine:
 
         # Jo signal sirf "symbol not found" (setting ki ghalti) se skip hua, woh dobara try ho sakta hai
         retry = {(r.get("channel"), str(r.get("num"))) for r in self.trader.register.values()
-                 if isinstance(r, dict) and r.get("status") == "SKIP" and r.get("num")
-                 and str(r.get("note", "")).startswith("symbol")}
+                 if isinstance(r, dict) and r.get("num") and (
+                     (r.get("status") == "SKIP" and str(r.get("note", "")).startswith("symbol"))
+                     or r.get("status") == "FAIL")}
 
         def process(text, msg_id, title, reply_to=None, when=None, backfill=False):
             """Ek channel message: signal / follow-up / command. Live aur backfill dono yahi use karte hain."""
