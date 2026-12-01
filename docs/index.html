@@ -265,13 +265,20 @@ function stColor(s){ s = String(s);
 const num = v => (v === null || v === undefined || v === '') ? '—' : v;
 function tradeCard(r, closable){
   const st = String(r.status || '');
-  return `<div class="t"><div class="h"><span class="lb">${chIcon(r.label)}${esc(r.label)}</span><span class="side ${esc(r.side)}">${esc(r.side)}</span>
+  return `<div class="t"><div class="h"><span class="lb">${chIcon(r.label)}${esc(sigName(r.label, r.symbol))}</span><span class="side ${esc(r.side)}">${esc(r.side)}</span>
     <span class="st" style="color:${stColor(st)}">${esc(st)}</span></div>
     <div class="nums"><div><span>Entry</span><b>${esc(num(r.price ?? r.entry))}</b></div><div><span>SL</span><b style="color:var(--red)">${esc(num(r.sl))}</b></div><div><span>TP</span><b style="color:var(--green)">${esc(num(r.tp))}</b></div></div>
     <div class="meta"><span>${esc(r.symbol)}</span><span>Lot ${esc(num(r.lot))}</span><span>${esc(r.time || r.created || '')}</span>${r.setup && r.setup !== '-' ? `<span class="tag">${esc(setupTxt(r.setup))}</span>` : ''}${r.note ? `<span>${esc(r.note)}</span>` : ''}</div>
     ${closable ? `<div class="act"><button class="sm b-red" data-close="${esc(r.label)}">${st.startsWith('WAITING')?'Cancel':'Close'}</button></div>` : ''}</div>`;
 }
-let setupMap = {};
+let setupMap = {}, regMap = {};
+const CH_NAME = { DFC: 'DFC', ECLASS: 'E Class', TEST: 'Test' };
+const symName = s => /^XAU/i.test(String(s||'')) ? 'Gold' : String(s||'');
+function sigName(label, sym){
+  const r = regMap[label] || {}, ch = r.channel || String(label||'').split('-')[0];
+  if (!r.num) return label;
+  return `${CH_NAME[ch] || ch}: #${r.num} ${symName(r.symbol || sym)}`;
+}
 const chIcon = l => /^DFC/.test(l||'') ? '<span class="chb" style="background:#e8b84a">$</span>' : /^ECLASS/.test(l||'') ? '<span class="chb" style="background:#60a5fa">E</span>' : /^TEST/.test(l||'') ? '<span class="chb" style="background:#8a94a6">T</span>' : '';
 const setupTxt = s => setupMap[s] != null ? `${s} · ${setupMap[s]}%` : s;
 function accColor(a){ return a == null ? 'var(--mute)' : a >= 80 ? 'var(--green)' : a >= 60 ? 'var(--amber)' : 'var(--red)'; }
@@ -282,6 +289,8 @@ async function load(){
   catch(e){ $('upd').textContent = 'Error: ' + e.message; if (/Token/.test(e.message)) showLogin(e.message); return; }
   if (!st){ $('upd').textContent = 'No data from the app yet.'; return; }
   const s = JSON.parse(st); cur = s;
+  let reg = {};
+  try { reg = JSON.parse(await gh('signals_register.json') || '{}'); regMap = reg; } catch(e){}
   const old = (Date.now() - Date.parse(String(s.updated_utc).replace(' ','T')+'Z')) > 15*60000;
   $('upd').textContent = `v${s.version} · ${ago(s.updated_utc)}` + (old ? ' · App seems offline!' : '');
   $('upd').className = 'sub' + (old ? ' e' : '');
@@ -323,10 +332,9 @@ async function load(){
     : '<div class="empty">No setup data yet (needs app v1.7.0+).</div>';
 
   try {
-    const reg = JSON.parse(await gh('signals_register.json') || '{}');
     const list = Object.values(reg).sort((a,b) => String(b.created).localeCompare(String(a.created))).slice(0, 60);
     $('hist').innerHTML = list.length ? list.map(r => tradeCard({label:r.label, side:r.side, status:r.status, price:r.entry, sl:r.sl, tp:r.tp, symbol:r.symbol,
-      lot:null, time:r.created + (r.num ? ' · #' + r.num : ''), setup:r.setup, note:r.note}, false)).join('') : '<div class="empty">No signal history yet.</div>';
+      lot:null, time:r.created, setup:r.setup, note:r.note}, false)).join('') : '<div class="empty">No signal history yet.</div>';
   } catch(e){ $('hist').innerHTML = '<div class="empty">Could not load history: ' + esc(e.message) + '</div>'; }
 
   try {
