@@ -317,7 +317,10 @@ async function load(){
     + card('Lot / rules', (s.lot||'-') + ' lot', 'var(--gold)', 'rules v' + (s.rules_version||'-'), 'lot');
   const nn = s.news_now, nx = (s.news_next || [])[0];
   const algo = s.algo_off ? `<div class="card" style="margin-top:10px;border-color:#f87171;background:#f8717118"><div class="k"><span class="ci ci-news">${ICON.news}</span>MT5 ALGO TRADING IS OFF</div><div class="v" style="color:var(--red)">No orders can be placed</div><div class="d">Turn ON the "Algo Trading" button in MT5 on the VPS</div></div>` : '';
-  $('newsbox').innerHTML = algo + (nn ? `<div class="card" style="margin-top:10px;border-color:#f8717155"><div class="k"><span class="ci ci-news">${ICON.news}</span>NEWS NOW</div><div class="v" style="color:var(--red)">${esc(nn)}</div><div class="d">New orders paused, pending orders removed</div></div>`
+  const tgBad = s.running === false || (s.running && s.telegram && s.telegram !== 'Connected') ? `<div class="card" style="margin-top:10px;border-color:#f87171;background:#f8717118"><div class="k"><span class="ci ci-news">${ICON.news}</span>${s.running ? 'TELEGRAM NOT CONNECTED' : 'BOT IS STOPPED'}</div><div class="v" style="color:var(--red)">New signals are not being received</div><div class="d">${esc(s.telegram || 'Open the app on the VPS and press Start')}</div></div>` : '';
+  const al = (s.alerts || []).slice().reverse().slice(0, 5);
+  const alBox = al.length ? `<div class="card" style="margin-top:10px;border-color:#fbbf2455"><div class="k"><span class="ci ci-news">${ICON.news}</span>Alerts</div>${al.map(a => `<div class="d" style="margin-top:6px"><b>${esc(a.time.slice(11))}</b> ${esc(a.msg)}</div>`).join('')}</div>` : '';
+  $('newsbox').innerHTML = tgBad + algo + alBox + (nn ? `<div class="card" style="margin-top:10px;border-color:#f8717155"><div class="k"><span class="ci ci-news">${ICON.news}</span>NEWS NOW</div><div class="v" style="color:var(--red)">${esc(nn)}</div><div class="d">New orders paused, pending orders removed</div></div>`
     : nx ? `<div class="card" style="margin-top:10px"><div class="k"><span class="ci ci-news">${ICON.news}</span>Next high-impact news</div><div class="v">${esc(nx.title || nx[0] || '')}</div><div class="d">${esc(nx.time || nx.date || nx[1] || '')}</div></div>` : '');
 
   const rows = (s.today||[]).slice().reverse();

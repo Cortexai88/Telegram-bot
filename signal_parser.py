@@ -184,7 +184,7 @@ def pip_size(symbol, overrides=None):
     return 0.01 if symbol.endswith("JPY") else 0.0001
 
 
-def resolve(sig, pip_overrides=None, zone_entry="middle"):
+def resolve(sig, pip_overrides=None, zone_entry="middle", tp_from="entry"):
     """Pips wale SL/TP ko asal price mein badlo, aur zone mein entry price chuno.
     zone_entry: near = zone ki pehli edge (BUY: upar wali, SELL: neeche wali), middle, far."""
     if sig.entry_range:
@@ -203,7 +203,11 @@ def resolve(sig, pip_overrides=None, zone_entry="middle"):
         base = (sig.entry_range[0] if sgn > 0 else sig.entry_range[1]) if sig.entry_range else sig.entry
         sig.sl = round(base - sgn * sig.sl_pips * pip, 5)
     if sig.tp_pips and sig.entry:
-        sig.tps = sig.tps + [round(sig.entry + sgn * p * pip, 5) for p in sig.tp_pips]
+        # tp_from "zone_end": channel TP pips zone ki door wali edge se ginta hai (DFC #104: 3613-3609, TP1 80 = 3617)
+        base = sig.entry
+        if tp_from == "zone_end" and sig.entry_range:
+            base = sig.entry_range[0] if sgn > 0 else sig.entry_range[1]
+        sig.tps = sig.tps + [round(base + sgn * p * pip, 5) for p in sig.tp_pips]
     return sig
 
 

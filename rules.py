@@ -141,6 +141,9 @@ class Rules:
     def pip_sizes(self):
         return self.rules.get("pip_size") or {}
 
+    def tp_from(self):
+        return str(self.rules.get("tp_from") or "entry").lower()
+
     def zone_entry(self):
         return str(self.rules.get("zone_entry") or "middle").lower()
 

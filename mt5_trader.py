@@ -1,8 +1,11 @@
 """MT5 par orders lagane / manage karne ka code (sirf Windows + MT5 terminal par chalta hai)."""
+import dataclasses
 import json
 import logging
 import os
 import time
+
+from alerts import alert
 
 log = logging.getLogger("trader")
 
@@ -156,6 +159,9 @@ class Trader:
             ok = bool(mt5.terminal_info().trade_allowed)
         except Exception:
             return True
+        if not ok:
+            alert("MT5 Algo Trading is OFF. No orders can be placed. Turn ON the Algo Trading button in MT5 now.",
+                  key="algo", every=900)
         if not ok and time.time() - getattr(self, "_algo_warn", 0) > 300:
             self._algo_warn = time.time()
             log.error("MT5 'Algo Trading' button is OFF. No orders can be placed. Turn it ON in MT5 (top toolbar).")
@@ -234,6 +240,8 @@ class Trader:
                 keep.append(w)
         self.waiting = keep
 
+    ALERT = ("SKIP", "FAIL", "DUPLICATE", "PAST", "MISSED", "CANCELLED", "CLOSED SL", "NEWS WASTE")
+
     def _reg(self, label, status, sig=None, sym=None, note=""):
         """Signal register: har signal aur uska aakhri haal save karo (app aur cloud dono mein dikhta hai)."""
         if not label:
@@ -247,6 +255,9 @@ class Trader:
             r["note"] = note
         r["updated"] = time.strftime("%Y-%m-%d %H:%M")
         self.register[label] = r
+        if status in self.ALERT and not label.startswith("TEST"):
+            num = f" #{r['num']}" if r.get("num") else ""
+            alert(f"{label}{num}: {status}" + (f" ({note})" if note else ""), key=f"{label}:{status}", every=3600)
         try:
             json.dump(self.register, open(REG_FILE, "w"), indent=1)
         except OSError:
@@ -401,12 +412,21 @@ class Trader:
             info = mt5.symbol_info(sym)
             spread_pts = (tick.ask - tick.bid) / info.point
             if self.cfg["MAX_SPREAD_POINTS"] and spread_pts > self.cfg["MAX_SPREAD_POINTS"]:
-                log.warning("Spread %.0f points too high, skipped.", spread_pts)
+                log.warning("%s: spread %.0f points too high, will retry.", label, spread_pts)
+                if from_waiting:
+                    self._reg(label, "FAIL", sig, sym, f"spread {spread_pts:.0f} points too high")
+                else:
+                    self.waiting.append({"label": label, "msg_id": msg_id, "lot": lot, "symbol": sym,
+                                         "sig": dataclasses.asdict(sig), "created": time.strftime("%Y-%m-%d %H:%M"),
+                                         "retry_after": time.time() + 60})
+                    self._save_waiting()
+                    self._reg(label, "WAITING", sig, sym, f"spread {spread_pts:.0f} points too high, retrying")
                 return
             market = tick.ask if sig.side == "BUY" else tick.bid
             if sig.entry and abs(market - sig.entry) / market > 0.1:
                 log.warning("%s: entry %s is more than 10%% from market %.2f, not a valid signal. Skipped.",
                             label, sig.entry, market)
+                self._reg(label, "SKIP", sig, sym, "entry more than 10% from market")
                 return
         else:
             market = sig.entry or 0
@@ -420,6 +440,7 @@ class Trader:
             if dev > self.cfg["MAX_ENTRY_DEVIATION"] and not in_range:
                 if self.cfg["FAR_ENTRY_ACTION"] == "SKIP":
                     log.warning("Price %.5f is far from entry %.5f, skipped.", market, sig.entry)
+                    self._reg(label, "SKIP", sig, sym, "price far from entry")
                     return
                 kind = "LIMIT" if ((sig.side == "BUY") == (market > sig.entry)) else "STOP"
         if kind != "MARKET" and sig.entry:
@@ -901,6 +922,13 @@ class Trader:
                 self.register[lb] = r
                 self._reg(lb, f"CLOSED {res}", note=f"P/L {pnl:+.2f}")
                 log.info("%s: trade closed, result %s (%+.2f)", lb, res, pnl)
+            elif status == "PENDING" and st.get("sig") and not any(mt5.history_orders_get(ticket=t) for t in tk):
+                # Order is account mein kabhi tha hi nahi (demo -> cent switch): signal dobara WAITING mein
+                self.waiting.append({"label": lb, "msg_id": st.get("msg_id"), "lot": st.get("lot"),
+                                     "symbol": st["symbol"], "sig": st["sig"], "created": time.strftime("%Y-%m-%d %H:%M")})
+                self._save_waiting()
+                self._reg(lb, "WAITING", note="MT5 account changed, order will be placed again")
+                log.warning("%s: pending order belongs to another MT5 account, will be placed again here.", lb)
             elif status == "PENDING":
                 self._reg(lb, "CANCELLED", note="order no longer in MT5")
             st["done"] = True

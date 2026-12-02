@@ -64,6 +64,8 @@ import bot  # noqa: F401  (.env helpers, config, base folder)
 from bot import ENV_PATH, ensure_env_file, set_env, env, load_cfg, log
 from dotenv import load_dotenv
 from telethon import TelegramClient, events
+
+import alerts
 import re
 from signal_parser import parse, Signal, resolve, signal_number, followup_action, detect_setup, is_risky
 from setups import setup_stats
@@ -182,6 +184,8 @@ class BotEngine:
                     log.exception("Error, retrying in 30 seconds")
                 finally:
                     self.tg_status = "Off"
+                    if self.running and not getattr(self, "tg_down_since", None):
+                        self.tg_down_since = time.time()
                     self._cleanup()
                 if self.running:
                     log.info("Telegram connection lost, reconnecting in 30 seconds...")
@@ -335,12 +339,13 @@ class BotEngine:
                         log.info("Follow-up #%s (%s) did not match any signal, ignored.", num, act)
                         return
                 if isinstance(result, Signal):
-                    resolve(result, rules.pip_sizes(), rules.zone_entry())
+                    resolve(result, rules.pip_sizes(), rules.zone_entry(), rules.tp_from())
                     log.info("%sSIGNAL: %s %s %s entry=%s SL=%s TP=%s", "[old] " if backfill else "", result.side,
                              result.order_kind, result.symbol, result.entry, result.sl, result.tps)
                     ok, why = rules.check(result, text)
                     if not ok:
                         log.warning("Signal skipped (rules): %s", why)
+                        alerts.alert(f"{chan}{' #' + str(num) if num else ''}: signal skipped by rules ({why})")
                         return
                     rules.taken()
                     label = self.trader.next_label(chan)
@@ -425,6 +430,7 @@ class BotEngine:
                         await ex(None, self.trader.check_breakeven, be, rr.pip_sizes())
                 except Exception:
                     log.exception("Error in trade-miss / breakeven check")
+                    alerts.alert("Error in MT5 checks (see app log). Check the VPS.", key="checkerr")
         self.loop.create_task(watch_missed())
 
         async def export_history():
@@ -445,6 +451,25 @@ class BotEngine:
                             log.warning("Could not load history (%s): %s", nm, ex)
                 await asyncio.sleep(1800 if on else 60)
         self.loop.create_task(export_history())
+
+        async def send_alerts():
+            """Har gadbad foran user ke Telegram 'Saved Messages' mein."""
+            down = getattr(self, "tg_down_since", None)
+            if down and time.time() - down > 120:
+                alerts.alert("Telegram was disconnected from %s to %s. Missed messages were checked again." % (
+                    time.strftime("%d %b %H:%M", time.localtime(down)), time.strftime("%H:%M")), key="tgdown")
+            self.tg_down_since = None
+            while True:
+                msgs = alerts.drain()
+                if msgs:
+                    try:
+                        await self.client.send_message("me", "\n\n".join("⚠️ FxSignalBot: " + m for m in msgs))
+                    except Exception as ex:
+                        alerts.requeue(msgs)
+                        log.warning("Could not send alert to Telegram: %s", ex)
+                        await asyncio.sleep(30)
+                await asyncio.sleep(3)
+        self.loop.create_task(send_alerts())
 
         self.tg_status = "Connected"
         log.info("Bot running. Channel: %s | DRY_RUN=%s", self.channel_names, cfg["DRY_RUN"])

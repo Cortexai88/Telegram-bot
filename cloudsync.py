@@ -178,6 +178,7 @@ class CloudSync:
             "setups": self._setups(),
             "market_closed": (t.market_closed() if t else None),
             "algo_off": (not t.algo_ok()) if t else None,
+            "alerts": list(__import__("alerts").RECENT[-10:]),
         }
 
     def _setups(self):
