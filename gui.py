@@ -67,7 +67,8 @@ from telethon import TelegramClient, events
 
 import alerts
 import re
-from signal_parser import parse, Signal, resolve, signal_number, followup_action, detect_setup, is_risky
+from signal_parser import parse, Signal, resolve, signal_number, followup_action, detect_setup, is_risky, is_complete, \
+    valid_only, followup_numbers
 from setups import setup_stats
 from mt5_trader import Trader
 from rules import Rules
@@ -323,11 +324,21 @@ class BotEngine:
                 aliases.update(rules.aliases())
                 result = parse(text, aliases)
                 num = signal_number(text)
+                if isinstance(result, Signal) and not is_complete(result):
+                    result = None            # TP report / "zone invalid" message: follow-up ki tarah dekho
                 if not isinstance(result, Signal):
+                    keep = valid_only(text)
+                    if keep:
+                        n = self.trader.keep_only(chan, keep)
+                        log.warning("%s: only %s valid now, %d other signal(s) cancelled.", chan,
+                                    ", ".join("#" + k for k in keep), n)
+                        return
                     act = followup_action(text)
-                    lb = self.trader.find_label(chan, num) if (act and num) else None
-                    if lb:
-                        self.trader.followup(lb, act, text)
+                    lbs = [self.trader.find_label(chan, n) for n in followup_numbers(text, act)] if act else []
+                    lbs = [lb for lb in lbs if lb]
+                    if lbs:
+                        for lb in lbs:
+                            self.trader.followup(lb, act, text)
                         return
                     if not num and len(text) < 250 and re.search(
                             r"(DELETE|REMOVE|CANCEL)\s+ALL\s+(THE\s+)?(PENDING\s+)?(LIMITS?|ORDERS?|SIGNALS?)|"

@@ -164,8 +164,15 @@ def parse(text: str, extra_aliases: Optional[dict] = None):
         if m:
             entry = float(m.group(1))
 
+    if sl is not None and entry and sl < entry * 0.2:   # "SL:110" = 110 pips (price nahi)
+        sl, sl_pips = None, sl
     return Signal(symbol=symbol, side=side, order_kind=kind, entry=entry,
                   entry_range=rng, sl=sl, tps=tps, sl_pips=sl_pips, tp_pips=tp_pips, tp_open=tp_open)
+
+
+def is_complete(sig) -> bool:
+    """Asal naya signal: entry + SL + TP sab ho. Warna yeh TP report / follow-up hai ("#117 GOLD ... buy zone invalid")."""
+    return bool(sig.entry and (sig.sl is not None or sig.sl_pips) and (sig.tps or sig.tp_pips or sig.tp_open))
 
 
 DEFAULT_PIP = {"XAUUSD": 0.1, "XAGUSD": 0.01, "US30": 1.0, "NAS100": 1.0, "SPX500": 1.0,
@@ -224,20 +231,64 @@ def signal_number(text: str) -> Optional[str]:
     return None
 
 
+INVALID_RE = re.compile(r"\bINVALID\b|DELETE\s+(THE\s+|ALL\s+|BUYING\s+|SELLING\s+|BUY\s+|SELL\s+|YOUR\s+|REMAINING\s+)?LIMITS?|"
+                        r"REMOVE\s+(THE\s+)?LIMITS?|DON.?T\s+ENTER|IGNORE\s+THIS")
+VALID_ONLY_RE = re.compile(r"ONLY\s+(THESE\s+)?(ZONES|LEVELS|SIGNALS)\s+(ARE\s+|WILL\s+BE\s+)?VALID|ONLY\s+VALID\s+(LEVELS|ZONES|SIGNALS)|"
+                           r"VALID\s+NOW\s+ONLY|HAVE\s+ONLY\s+THESE\s+(LEVELS|ZONES|SIGNALS)|"
+                           r"REMAINING\s+ALL\s+(SIGNALS\s+|LEVELS\s+|ZONES\s+)?(ARE\s+|BECOME\s+)?INVALID|"
+                           r"(OTHERS?|REMAINING)\s+(ALL\s+)?(SIGNALS\s+|LEVELS\s+)?(REMAINS?|ARE)\s+INVALID")
+
+
+def _nums(s):
+    return [str(int(x)) for x in re.findall(r"#\s*(\d{1,4})(?!\d)", s)]
+
+
+def valid_only(text: str):
+    """'Now only valid levels are #63,#64 and #65, remaining all invalid' -> ['63','64','65'] (baaqi sab cancel)."""
+    t = text.upper()
+    if not VALID_ONLY_RE.search(t):
+        return None
+    out = []
+    for n in _nums(t):
+        if n not in out:
+            out.append(n)
+    return out or None
+
+
+def followup_numbers(text: str, action: Optional[str]):
+    """Follow-up kis signal(s) ke liye: '#69 TP ... Again #68 & #70 are invalid now' -> INVALID ['68','70']."""
+    t = text.upper()
+    if action == "INVALID":
+        out = []
+        for part in re.split(r"[\n.,!‼️❗]+", t):
+            if INVALID_RE.search(part):
+                out += [n for n in _nums(part) if n not in out]
+        if out:
+            return out
+    n = signal_number(text)
+    return [n] if n else []
+
+
 def followup_action(text: str) -> Optional[str]:
     """Signal number wale follow-up message ka matlab:
     INVALID  = limits delete / signal invalid / don't enter
     EXIT_BE  = trade breakeven par band karo
+    CLOSE    = channel ne trade band kar di ("closed my trades", "closed all layers")
+    SL_UPDATE= naya SL ("SL: 100 pips out from end of zone ... SL updated")
     BE       = SL breakeven par karo
     None     = TP report, 'still valid', ya kuch aur (kuch nahi karna)"""
     t = text.upper()
     if re.search(r"STILL\s+VALID", t):
         return None
-    if re.search(r"\bINVALID\b|DELETE\s+(THE\s+|ALL\s+|BUYING\s+|SELLING\s+|BUY\s+|SELL\s+)?LIMITS?|"
-                 r"REMOVE\s+(THE\s+)?LIMITS?|DON.?T\s+ENTER|IGNORE\s+THIS", t):
+    if INVALID_RE.search(t):
         return "INVALID"
     if re.search(r"\b(EXIT|CLOSE)\b[^\n]{0,40}\b(BREAK\s*EVEN|BREAKEVEN|BE)\b", t):
         return "EXIT_BE"
+    if re.search(r"\bCLOSED?\s+(MY|THIS|ALL|THE|OUR)\b[^\n]{0,25}\b(TRADES?|LAYERS?|POSITIONS?)\b", t) \
+            and not re.search(r"\bDON.?T\s+CLOSE", t):
+        return "CLOSE"
+    if re.search(r"\bSL\b[^\n]*\d+\s*PIPS?\b", t) and re.search(r"\bSL\s+(IS\s+)?(UPDATED|CHANGED)\b|\bUPDATED?\s+SL\b|\bNEW\s+SL\b", t):
+        return "SL_UPDATE"
     if re.search(r"\bPUT\s+BREAK\s*EVEN|\bBREAK\s*EVEN\s+(ON|AT)\b|\bSL\s+(MOVE\s+)?TO\s+(BE|ENTRY)\b|"
                  r"KO\s+BREAKEVEN|BREAKEVEN\s+KREN", t):
         return "BE"

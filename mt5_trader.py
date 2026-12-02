@@ -276,7 +276,7 @@ class Trader:
         cut = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - days * 86400))
         hits = [r for r in self.register.values() if isinstance(r, dict) and r.get("channel") == channel
                 and str(r.get("num")) == str(num) and str(r.get("created", "")) >= cut
-                and r.get("status") not in ("DUPLICATE", "SKIP", "FAIL")]
+                and r.get("status") not in ("DUPLICATE", "SKIP", "FAIL", "UPDATED")]
         hits.sort(key=lambda r: r.get("created", ""))
         return hits[-1]["label"] if hits else None
 
@@ -375,11 +375,28 @@ class Trader:
             return
         if not from_waiting and meta.get("num"):
             old = self.find_label(meta.get("channel"), meta.get("num"))
+            o = self.register.get(old) or {}
+            oz, nz = o.get("zone"), sig.entry_range
+            ost = str(o.get("status", ""))
+            if old and old != label and oz and nz and (abs(oz[0] - nz[0]) > 0.05 or abs(oz[1] - nz[1]) > 0.05) \
+                    and ost != "OPEN" and not ost.startswith("CLOSED"):
+                # Same number, naya zone = channel ne signal UPDATE kiya (typo fix / "use new limits")
+                log.warning("%s: channel updated #%s zone %s -> %s. Old %s replaced.", label, meta.get("num"),
+                            oz, list(nz), old)
+                if ost in ("WAITING", "PENDING"):
+                    self.followup(old, "INVALID", "zone updated by channel")
+                self._reg(old, "UPDATED", note=f"replaced by {label} (new zone {nz[0]}-{nz[1]})")
+                old = None
             if old and old != label:
                 log.warning("%s: channel signal #%s already received (%s). Repost, not placed again.",
                             label, meta.get("num"), old)
                 self._reg(label, "DUPLICATE", sig, sym, f"#{meta.get('num')} = {old}")
                 return
+        zmax = float(self._rule("max_zone_pips", 200) or 0)
+        if zmax and sig.entry_range and (sig.entry_range[1] - sig.entry_range[0]) / self._pip(sym) > zmax:
+            log.warning("%s: zone %s looks wrong (wider than %d pips, typo?). Skipped.", label, sig.entry_range, zmax)
+            self._reg(label, "SKIP", sig, sym, f"zone wider than {zmax:.0f} pips (typo in signal?)")
+            return
         if self.cfg["REQUIRE_SL"] and sig.sl is None:
             log.warning("No SL given, signal skipped: %s", sig)
             self._reg(label, "SKIP", sig, sym, "no SL")
@@ -745,7 +762,19 @@ class Trader:
 
     def followup(self, label, action, text=""):
         """Channel ne signal number ke saath likha: INVALID / EXIT_BE / BE."""
+        st_now = str((self.register.get(label) or {}).get("status", ""))
+        if st_now not in ("WAITING", "PENDING", "OPEN", "DRY RUN", ""):
+            log.info("%s: channel follow-up %s ignored, signal already %s.", label, action, st_now)
+            return None
         log.warning("%s: channel follow-up %s (%s)", label, action, text.replace("\n", " ")[:80])
+        if action == "CLOSE":
+            if str((self.register.get(label) or {}).get("status", "")) not in ("WAITING", "PENDING", "OPEN"):
+                return None                       # pehle hi band (TP/SL) ya laga hi nahi: kuch nahi
+            r = self.close_label(label)
+            self._reg(label, (self.register.get(label) or {}).get("status"), note="channel closed the trade")
+            return r
+        if action == "SL_UPDATE":
+            return self._sl_update(label, text)
         if action in ("INVALID", "EXIT_BE"):
             before = len(self.waiting)
             self.waiting = [w for w in self.waiting if w.get("label") != label]
@@ -789,6 +818,46 @@ class Trader:
             self._reg(label, "EXIT BE", note="channel ne exit kaha")
         else:
             self._reg(label, (self.register.get(label) or {}).get("status") or "OPEN", note=f"channel: {action}")
+
+    def _sl_update(self, label, text):
+        """Channel ne naya SL diya ("SL: 100 pips out from end of zone ... SL updated")."""
+        import re
+        r = self.register.get(label) or {}
+        m = re.search(r"\bSL\b[^\n]*?(\d+(?:\.\d+)?)\s*PIPS?", text.upper())
+        zone, side, sym = r.get("zone"), r.get("side"), r.get("symbol")
+        if not (m and zone and side and sym):
+            log.info("%s: SL update not understood, SL unchanged.", label)
+            return
+        buy = side == "BUY"
+        new_sl = round((min(zone) - float(m.group(1)) * self._pip(sym)) if buy else (max(zone) + float(m.group(1)) * self._pip(sym)), 2)
+        for w in self.waiting:
+            if w.get("label") == label:
+                w["sig"]["sl"] = new_sl
+        self._save_waiting()
+        if mt5 and self.connected and not self.dry:
+            poss, ords = self._live_for(label)
+            for o in ords:
+                self._send({"action": mt5.TRADE_ACTION_MODIFY, "order": o.ticket, "price": o.price_open,
+                            "sl": new_sl, "tp": o.tp, "type_time": o.type_time, "magic": self.cfg["MAGIC"]})
+            for p in poss:
+                self._send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
+                            "sl": new_sl, "tp": p.tp, "magic": self.cfg["MAGIC"]})
+        r["sl"] = new_sl
+        self._reg(label, r.get("status") or "WAITING", note=f"channel updated SL to {new_sl}")
+        log.warning("%s: channel updated SL -> %s", label, new_sl)
+
+    def keep_only(self, channel, nums):
+        """Channel: 'sirf #63, #64, #65 valid, baaqi sab invalid' -> us channel ke baaqi WAITING + pending cancel."""
+        nums = {str(n) for n in nums}
+        labels = {w["label"] for w in self.waiting if str(w.get("label", "")).startswith(channel + "-")}
+        labels |= {st.get("label") for st in self.state.values() if isinstance(st, dict) and st.get("pending")
+                   and str(st.get("label", "")).startswith(channel + "-")}
+        n = 0
+        for lb in labels:
+            if lb and str((self.register.get(lb) or {}).get("num")) not in nums:
+                self.followup(lb, "INVALID", "channel: only " + ", ".join("#" + x for x in sorted(nums)) + " valid")
+                n += 1
+        return n
 
     def cancel_channel_pending(self, channel):
         """Channel ne bina number 'delete all limits' kaha: us channel ke sab WAITING + pending hatao."""

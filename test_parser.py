@@ -45,3 +45,55 @@ st = setup_stats({"DFC-001": {"channel": "DFC", "setup": "H4 setup", "result": "
                  {"H4 setup": {"tp": 2, "sl": 0, "total": 3}})
 assert st[0]["setup"] == "H4 setup" and st[0]["acc"] == 75 and st[0]["total"] == 5, st
 print("Follow-ups + setups: OK")
+
+# ---- replay audit 2 Dec 2026: real channel messages ----
+from signal_parser import is_complete, valid_only, followup_numbers
+
+
+def kind(text):
+    """Bot is message ko kya samjhega: SIGNAL / follow-up action / None."""
+    r = parse(text)
+    if isinstance(r, Signal) and is_complete(r):
+        return "SIGNAL"
+    if valid_only(text):
+        return "ONLY_VALID"
+    return followup_action(text)
+
+
+# DFC #117: "zone invalid" message was read as a new signal, so the pending order stayed
+t117 = ("#117 GOLD(3636-3631.50)\n\nMissed our entries only by 4 pips and fly up for +120 pips now this buy zone is "
+        "invalid ‼️\nDon’t enter here")
+assert kind(t117) == "INVALID" and followup_numbers(t117, "INVALID") == ["117"], kind(t117)
+assert kind("#12 GOLD\n\nThis buy zone is invalid now and dont enter here") == "INVALID"
+assert kind("#61 GOLD (3909.50-3913)\n\nMarket missed this zone from 2-3 pips and dropped very well, now don’t "
+            "enter in this sell zone and ignore this sell zone.") == "INVALID"
+# TP report with "GOLD(zone)" is not a new signal
+assert kind("#101 GOLD(3574-3568)\n\nTP.1✅\nTP.2✅✅\n\nShared this buy zone yesterday") is None
+# real signal stays a signal (has "SL MOVE TO BE" text inside)
+t104 = ("#104 GOLD\n\nBUY LIMIT:3613-3609\nSL:90 pips out from end of zone\n\nTP.1 80 PIPS, TP:2 130 PIPS, "
+        "TP.3 OPEN\nAFTER TP.1 SL MOVE TO BE.")
+assert kind(t104) == "SIGNAL"
+r = resolve(parse(t104), None, "near", "zone_end")
+assert (r.entry, r.sl, r.tps[0]) == (3613.0, 3600.0, 3617.0), r          # TP1 from far zone edge, like the channel
+# other numbers inside a TP report
+t69 = ("#69 GOLD(3867-3869)\n\nTP.1✅\n\nTriggered all our 5 entries\n\nAgain informing #68 & #70 are invalid now "
+       "delete your limits")
+assert followup_numbers(t69, followup_action(t69)) == ["68", "70"]
+t71 = ("#71 GOLD\n\nTP.1✅\n\nNote:\nNow don’t enter in 2nd sell zone of this signal and delete remaining "
+       "limits of this signal, now only wait for fresh upar sell signal #72")
+assert followup_numbers(t71, "INVALID") == ["71"]
+# "only these are valid, remaining all invalid"
+assert valid_only("Valid levels during the news\n\n#30,#39 and #40 are valid now only and remaining all levels are "
+                  "invalid now") == ["30", "39", "40"]
+assert valid_only("Now only valid levels are \n\n#63,#64 and #65  \n\nRemaining all levels are invalid now") == \
+    ["63", "64", "65"]
+assert valid_only("#06 & #07 GOLD\nTP.1\nNow don’t enter in 2nd buy zone #07") is None
+# channel closed / SL updated
+assert kind("#15 GOLD\n\nIt’s clearly saved SL from 5 pips and now still in profits so closed this trade") == "CLOSE"
+assert kind("#36 GOLD(4181.50-4187.50)\n\nSL: 100 Pips out from end of zone\n\nSL updated before to trigger the zone") \
+    == "SL_UPDATE"
+# "SL:110" without the word pips = 110 pips
+r = parse("#27 GOLD\nBUY ZONE:4101.70-4097.70\nSL:110\n\nTP.1 110 PIPS, TP:2 150 PIPS")
+assert r.sl is None and r.sl_pips == 110, r
+assert kind("XAUUSD:28  \n Still valid") is None
+print("Replay audit cases: OK")
