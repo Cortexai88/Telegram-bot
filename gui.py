@@ -122,6 +122,9 @@ class BotEngine:
     # GUI thread se jawab mangwane ke liye (phone, OTP, channel chunna)
     def ask_gui(self, fn):
         box, done = {}, threading.Event()
+        prev_status = self.tg_status
+        self.tg_status = "Telegram login needed (see popup on VPS)"
+        log.warning("Telegram login needed: answer the popup window on the VPS.")
 
         def run():
             try:
@@ -130,6 +133,7 @@ class BotEngine:
                 done.set()
         self.app.root.after(0, run)
         done.wait()
+        self.tg_status = prev_status
         if box.get("v") in (None, ""):
             raise SystemExit("Login cancelled.")
         return box["v"]
@@ -233,7 +237,7 @@ class BotEngine:
             code_callback=lambda: self.ask_gui(lambda: self.app.ask_text(
                 "Telegram login", "Enter the code you received in the Telegram app")),
             password=lambda: self.ask_gui(lambda: self.app.ask_text(
-                "Telegram login", "Aapka Telegram 2-step verification password", secret=True)),
+                "Telegram login", "Your Telegram 2-step verification password", secret=True)),
         )
         if not env("TG_CHANNELS"):
             dialogs = [d async for d in self.client.iter_dialogs() if d.is_channel or d.is_group]
@@ -893,6 +897,13 @@ class App:
 
     def ask_text(self, title, prompt, secret=False):
         d = self._dialog(title, 440, 220)
+        try:                                   # login window hamesha samne
+            self.root.deiconify()
+            d.attributes("-topmost", True)
+            d.lift()
+            d.focus_force()
+        except Exception:
+            pass
         out = {}
         ctk.CTkLabel(d, text=title, font=F(16, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(18, 4))
         ctk.CTkLabel(d, text=prompt, font=F(13), text_color=MUTED, justify="left").pack(anchor="w", padx=20)
