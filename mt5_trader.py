@@ -278,13 +278,21 @@ class Trader:
         same = lambda s2, side, entry: s2 == sym and side == sig.side and entry is not None \
             and abs(float(entry) - float(sig.entry)) < 0.05
         cut = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - 7 * 86400))
+        me = self.register.get(label) or {}
+        my_ch, my_num = me.get("channel"), me.get("num")
         for lb, r in self.register.items():
             if lb == label or not isinstance(r, dict) or str(r.get("created", "")) < cut:
+                continue
+            # Same channel, alag signal number = alag signal (entry same ho sakti hai, e.g. DFC #102 / #116)
+            if my_ch and my_num and r.get("channel") == my_ch and r.get("num") and str(r.get("num")) != str(my_num):
                 continue
             if any(str(r.get("status", "")).startswith(u) for u in self.USED) and \
                     same(r.get("symbol"), r.get("side"), r.get("entry")):
                 return True
         for w in self.waiting:
+            r = self.register.get(w.get("label")) or {}
+            if my_ch and my_num and r.get("channel") == my_ch and r.get("num") and str(r.get("num")) != str(my_num):
+                continue
             if same(w["symbol"], w["sig"].get("side"), w["sig"].get("entry")):
                 return True
         if not (mt5 and self.connected):
@@ -570,6 +578,8 @@ class Trader:
             return
         from signal_parser import Signal
         if self.news_active() or self.market_closed():
+            for w in self.waiting:            # bot chal raha hai, sirf ruka hua: "bot off" gap mat samjho
+                w["_seen"] = time.time()
             return
         within = float(self._rule("place_within_pips", 0) or 0)
         keep = []
@@ -586,6 +596,19 @@ class Trader:
             if not tick:
                 keep.append(w)
                 continue
+            now = time.time()
+            last = w.get("_seen") or self._ts(w.get("created"))
+            w["_seen"] = now
+            if last and now - last > 300 and sig.entry:   # bot band tha: is dauran entry lag gayi / TP1 chala gaya?
+                moved = self._already_moved(w["symbol"], sig, last)
+                if moved == "TRIGGERED":
+                    log.warning("%s: entry %s was hit while the bot was off. Removed from WAITING.", w["label"], sig.entry)
+                    self._reg(w["label"], "PAST", note="entry hit while bot was off")
+                    continue
+                if moved == "MISSED":
+                    log.warning("%s: price reached TP1 while the bot was off. Removed from WAITING.", w["label"])
+                    self._reg(w["label"], "MISSED", note="TP1 reached while bot was off")
+                    continue
             market = tick.ask if sig.side == "BUY" else tick.bid
             dist = abs(market - sig.entry) / self._pip(w["symbol"])
             if within <= 0 or dist <= within:
@@ -603,6 +626,13 @@ class Trader:
         if len(keep) != len(self.waiting):
             self.waiting = keep
             self._save_waiting()
+
+    @staticmethod
+    def _ts(created):
+        try:
+            return time.mktime(time.strptime(str(created), "%Y-%m-%d %H:%M"))
+        except Exception:
+            return None
 
     def cancel_waiting(self, label):
         self.waiting = [w for w in self.waiting if w["label"] != label]
