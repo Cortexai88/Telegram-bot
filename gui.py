@@ -25,7 +25,7 @@ if "--swaptest" in sys.argv:
 if "--selftest" in sys.argv:
     # CI check: exe ke andar zaroori packages hain ya nahi. Natija selftest.txt mein.
     _out = []
-    for _m in ("MetaTrader5", "numpy", "telethon", "customtkinter", "dotenv", "certifi"):
+    for _m in ("MetaTrader5", "numpy", "telethon", "customtkinter", "dotenv", "certifi", "qrcode"):
         try:
             __import__(_m)
             _out.append(f"OK {_m}")
@@ -219,6 +219,41 @@ class BotEngine:
         if self.trader:
             self.trader.shutdown()
 
+    async def _qr_login(self):
+        """Login bina code ke: phone ke Telegram se QR scan (Settings > Devices > Link Desktop Device).
+        'Use phone code instead' dabane par purana phone + code wala tareeqa."""
+        await self.client.connect()
+        if await self.client.is_user_authorized():
+            return
+        from telethon.errors import SessionPasswordNeededError
+        self.app.qr_choice = None
+        self.tg_status = "Telegram login needed (scan QR on VPS)"
+        log.warning("Telegram login needed: scan the QR code on the VPS with your phone's Telegram app.")
+        try:
+            qr = await self.client.qr_login()
+            while self.running:
+                self.app.root.after(0, lambda u=qr.url: self.app.show_qr(u))
+                try:
+                    await qr.wait(timeout=5)
+                    log.info("Telegram login OK (QR).")
+                    break
+                except asyncio.TimeoutError:
+                    if self.app.qr_choice in ("phone", "cancel"):
+                        break
+                    if qr.expires.timestamp() - time.time() < 5:
+                        await qr.recreate()
+                except SessionPasswordNeededError:
+                    pw = self.ask_gui(lambda: self.app.ask_text(
+                        "Telegram login", "Your Telegram 2-step verification password", secret=True))
+                    await self.client.sign_in(password=pw)
+                    log.info("Telegram login OK (QR + password).")
+                    break
+        finally:
+            self.app.root.after(0, self.app.close_qr)
+        if self.app.qr_choice == "cancel":
+            raise SystemExit("Login cancelled.")
+        self.tg_status = "Connecting to Telegram..."
+
     async def _run(self):
         ensure_env_file()
         load_dotenv(ENV_PATH, override=True)
@@ -231,6 +266,7 @@ class BotEngine:
         self.trader.news = self.app.news
         self.tg_status = "Connecting to Telegram..."
         self.client = TelegramClient("tg_session", int(env("TG_API_ID")), env("TG_API_HASH"))
+        await self._qr_login()
         await self.client.start(
             phone=lambda: self.ask_gui(lambda: self.app.ask_text(
                 "Telegram login", "Your Telegram phone number\n(with country code, e.g. +923001234567)")),
@@ -894,6 +930,54 @@ class App:
         d.after(200, d.grab_set)
         self.root.wait_window(d)
         return out["v"]
+
+    def show_qr(self, url):
+        """Telegram login QR (phone: Settings > Devices > Link Desktop Device)."""
+        import qrcode
+        q = qrcode.QRCode(border=2)
+        q.add_data(url)
+        m = q.get_matrix()
+        d = getattr(self, "_qr_win", None)
+        if not d or not d.winfo_exists():
+            d = self._qr_win = self._dialog("Telegram login", 420, 560)
+            try:
+                self.root.deiconify()
+                d.attributes("-topmost", True)
+            except Exception:
+                pass
+            ctk.CTkLabel(d, text="Log in to Telegram", font=F(18, "bold"), text_color=TEXT).pack(pady=(16, 2))
+            ctk.CTkLabel(d, text="On your phone: Telegram > Settings > Devices >\n'Link Desktop Device', then scan this code.",
+                         font=F(12), text_color=MUTED, justify="center").pack()
+            d._cv = ctk.CTkCanvas(d, width=330, height=330, bg="white", highlightthickness=0)
+            d._cv.pack(pady=12)
+            b = ctk.CTkFrame(d, fg_color="transparent")
+            b.pack(pady=(0, 10))
+
+            def pick(v):
+                self.qr_choice = v
+                self.close_qr()
+            ctk.CTkButton(b, text="Use phone code instead", width=180, corner_radius=10, fg_color=CARD2,
+                          hover_color=BORDER, command=lambda: pick("phone")).pack(side="left", padx=6)
+            ctk.CTkButton(b, text="Cancel", width=90, corner_radius=10, fg_color=CARD2, hover_color=BORDER,
+                          command=lambda: pick("cancel")).pack(side="left", padx=6)
+            d.protocol("WM_DELETE_WINDOW", lambda: pick("cancel"))
+        if getattr(d, "_url", None) == url:
+            return
+        d._url = url
+        cv = d._cv
+        cv.delete("all")
+        n = len(m)
+        cell = 330 / n
+        for y, row in enumerate(m):
+            for x, on in enumerate(row):
+                if on:
+                    cv.create_rectangle(x * cell, y * cell, (x + 1) * cell, (y + 1) * cell, fill="black", width=0)
+
+    def close_qr(self):
+        d = getattr(self, "_qr_win", None)
+        if d and d.winfo_exists():
+            d.destroy()
+        self._qr_win = None
 
     def ask_text(self, title, prompt, secret=False):
         d = self._dialog(title, 440, 220)

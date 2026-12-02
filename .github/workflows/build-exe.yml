@@ -67,7 +67,7 @@ jobs:
           python make_version_info.py &&
           python -m PyInstaller --noconfirm --clean --onefile --windowed --noupx --name FxSignalBot
           --version-file version_info.txt
-          --add-data ".env.example;." --collect-data customtkinter
+          --add-data ".env.example;." --collect-data customtkinter --hidden-import qrcode
           --collect-all MetaTrader5 --hidden-import MetaTrader5 --hidden-import numpy
           --collect-data certifi --hidden-import certifi
           --exclude-module unittest --exclude-module pydoc
