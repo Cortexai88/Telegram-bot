@@ -1,6 +1,6 @@
 {
-  "name": "FxSignalBot",
-  "short_name": "FxSignalBot",
+  "name": "AutoPips",
+  "short_name": "AutoPips",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

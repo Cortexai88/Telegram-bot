@@ -1,5 +1,5 @@
 """
-FxSignalBot - window wala version (CustomTkinter dark UI, halka: 1GB RAM VPS ke liye theek).
+AutoPips - window wala version (CustomTkinter dark UI, halka: 1GB RAM VPS ke liye theek).
 Status cards, aaj ke trades, log, Start / Stop / Settings.
 """
 import asyncio
@@ -54,8 +54,8 @@ if os.name == "nt" and getattr(sys, "frozen", False):
         _k32.CloseHandle(_MUTEX)
         time.sleep(1)
     else:
-        ctypes.windll.user32.MessageBoxW(None, "FxSignalBot is already running.\n\nOnly one copy can run at a time. "
-                                         "Check the taskbar or Task Manager.", "FxSignalBot", 0x40)
+        ctypes.windll.user32.MessageBoxW(None, "AutoPips is already running.\n\nOnly one copy can run at a time. "
+                                         "Check the taskbar or Task Manager.", "AutoPips", 0x40)
         sys.exit(0)
 
 import customtkinter as ctk
@@ -490,7 +490,7 @@ class BotEngine:
                 msgs = alerts.drain()
                 if msgs:
                     try:
-                        await self.client.send_message("me", "\n\n".join("⚠️ FxSignalBot: " + m for m in msgs))
+                        await self.client.send_message("me", "\n\n".join("⚠️ AutoPips: " + m for m in msgs))
                     except Exception as ex:
                         alerts.requeue(msgs)
                         log.warning("Could not send alert to Telegram: %s", ex)
@@ -583,7 +583,7 @@ class StatusCard(ctk.CTkFrame):
 class App:
     def __init__(self):
         self.root = ctk.CTk(fg_color=BG)
-        self.root.title("FxSignalBot  ·  Telegram → MT5")
+        self.root.title("AutoPips  ·  Telegram → MT5")
         self.root.geometry("1000x680")
         self.root.minsize(880, 600)
         self.logq = queue.Queue()
@@ -618,7 +618,7 @@ class App:
         logo.pack(side="left")
         tt = ctk.CTkFrame(head, fg_color="transparent")
         tt.pack(side="left", padx=(6, 0))
-        ctk.CTkLabel(tt, text="FxSignalBot", font=F(22, "bold"), text_color=TEXT).pack(anchor="w")
+        ctk.CTkLabel(tt, text="AutoPips", font=F(22, "bold"), text_color=TEXT).pack(anchor="w")
         self.sub = ctk.CTkLabel(tt, text=f"Telegram signals  →  MetaTrader 5   ·   v{VERSION}", font=F(12),
                                 text_color=MUTED)
         self.sub.pack(anchor="w")
