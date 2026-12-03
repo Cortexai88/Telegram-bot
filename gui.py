@@ -652,7 +652,10 @@ class App:
         self.b_setups = ctk.CTkButton(btns, text="★  Setups", width=110, height=38, corner_radius=10,
                                       font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
                                       border_width=1, border_color=BORDER, command=self.setups_dialog)
-        for b in (self.b_upd, self.b_setups, self.b_set, self.b_stop, self.b_start):
+        self.b_rules = ctk.CTkButton(btns, text="☰  Rules", width=100, height=38, corner_radius=10,
+                                     font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
+                                     border_width=1, border_color=BORDER, command=self.rules_dialog)
+        for b in (self.b_upd, self.b_rules, self.b_setups, self.b_set, self.b_stop, self.b_start):
             b.pack(side="right", padx=(8, 0))
         self.mode = ctk.CTkLabel(btns, text="", font=F(11, "bold"), corner_radius=12, height=26,
                                  text_color="#111", fg_color=AMBER, width=110)
@@ -853,6 +856,26 @@ class App:
             for j, (v, col) in enumerate(vals):
                 ctk.CTkLabel(box, text=str(v), font=F(12, "bold" if j in (0, 1) else "normal"),
                              text_color=col).grid(row=i, column=j, pady=3, sticky="w")
+
+    def rules_dialog(self):
+        d = ctk.CTkToplevel(self.root)
+        d.title("Trading rules")
+        d.geometry("640x560")
+        d.configure(fg_color=BG)
+        d.transient(self.root)
+        ctk.CTkLabel(d, text="Trading rules (active now)", font=F(18, "bold"), text_color=TEXT).pack(
+            anchor="w", padx=20, pady=(16, 2))
+        news = self.engine.trader.news_active() if self.engine.trader else None
+        ctk.CTkLabel(d, text=f"NEWS NOW: {news} - new orders paused" if news else f"Rules version {self.rules.version}",
+                     font=F(12, "bold" if news else "normal"), text_color=RED_H if news else MUTED).pack(
+            anchor="w", padx=20, pady=(0, 10))
+        box = ctk.CTkScrollableFrame(d, fg_color=CARD, corner_radius=12)
+        box.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        for r in self.rules.summary():
+            ctk.CTkLabel(box, text=r["rule"], font=F(13, "bold"), text_color=AMBER
+                         ).pack(anchor="w", padx=10, pady=(8, 0))
+            ctk.CTkLabel(box, text=r["text"], font=F(12), text_color=TEXT, wraplength=560, justify="left").pack(
+                anchor="w", padx=10)
 
     # ---------- update + rules (background) ----------
     def bg_checks(self):

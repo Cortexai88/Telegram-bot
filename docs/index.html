@@ -187,6 +187,8 @@ nav button.on{color:var(--gold2);background:#e8b84a14}
       <h2>Setups &amp; accuracy</h2>
       <div class="note" style="margin:-4px 2px 12px">Accuracy = TP ÷ (TP + SL), from channel history plus the bot's own trades. Breakeven is counted separately.</div>
       <div class="list" id="setups"></div>
+      <h2 style="margin-top:18px">Trading rules (active)</h2>
+      <div class="list" id="rules"></div>
     </section>
 
     <!-- CONTROL -->
@@ -335,6 +337,7 @@ async function load(){
   $('wait').innerHTML = w.length ? w.map(x => { const g = x.sig || {}; const tr = rows.find(r => r.label === x.label) || {}; return tradeCard({label:x.label, side:g.side, status:'WAITING', price:g.entry, sl:g.sl, tp:(g.tps||[])[0], symbol:x.symbol, lot:x.lot, time:x.created, dist:tr.dist}, true); }).join('')
     : '<div class="empty">No waiting signals.</div>';
 
+  $('rules').innerHTML = (s.rules_text || []).length ? s.rules_text.map(r => `<div class="card" style="margin-bottom:8px"><div class="k">${esc(r.rule)}</div><div class="d" style="margin-top:4px;color:var(--text)">${esc(r.text)}</div></div>`).join('') : '<div class="note">Rules appear after the app update.</div>';
   $('setups').innerHTML = (s.setups || []).length ? s.setups.map(x => `<div class="su"><div class="h"><span class="n">${esc(x.setup)}</span>
       <span class="p" style="color:${accColor(x.acc)}">${x.acc == null ? '—' : x.acc + '%'}</span></div>
       <div class="bar"><i style="width:${x.acc||0}%;background:${accColor(x.acc)}"></i></div>

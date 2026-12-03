@@ -147,6 +147,41 @@ class Rules:
     def pip_sizes(self):
         return self.rules.get("pip_size") or {}
 
+    def summary(self):
+        """Chalte rules, saaf English mein (app ka Rules button aur web dashboard)."""
+        r = self.rules
+        labels = list(dict.fromkeys((r.get("channel_labels") or {}).values())) or ["DFC", "ECLASS"]
+        name = {"ECLASS": "E Class", "DFC": "DFC"}
+        lay = []
+        for ch in labels:
+            n = os.getenv(f"LAYERS_{ch}", "").strip() or (r.get("layers_by_channel") or {}).get(ch, r.get("layers", 1))
+            lot = os.getenv(f"LOT_{ch}", "").strip() or os.getenv("FIXED_LOT", "")
+            lay.append(f"{name.get(ch, ch)}: {n} layer(s), lot {lot}")
+        miss = r.get("miss_pips_by_channel") or {}
+        out = [
+            ("Entry", f"Zone {r.get('zone_entry')} edge. " + " · ".join(lay)),
+            ("Take profit", ("TP1 only. " if r.get("single_trade_tp1") else "") + "Pips counted from the "
+             + ("far zone edge (like the channel)" if str(r.get("tp_from")) == "zone_end" else "entry")
+             + ("; each layer from its own entry" if r.get("layer_tp", "each") == "each" else "")),
+            ("Stop loss", "As given in the signal (pips out of the zone)."),
+            ("Breakeven", f"SL to entry at +{r.get('breakeven_after_pips')} pips, or the signal's own value "
+                          "(E Class: 80 pips)."),
+            ("Pending orders", f"Placed when price is within {r.get('place_within_pips')} pips; removed (back to "
+                               f"WAITING) if price goes {r.get('unplace_beyond_pips')}+ pips away."),
+            ("After TP", "When any layer hits TP, the remaining pending layers are deleted."),
+            ("Missed trade", "Price comes within " + ", ".join(f"{name.get(k, k)} {v}" for k, v in miss.items())
+             + " pips of entry without filling, then reaches TP1: signal cancelled."),
+            ("News", f"High-impact {', '.join(r.get('news_currencies') or [])}: {r.get('news_minutes_before')} min "
+                     f"before, all pending removed" + (" and open trades closed" if r.get("news_open_positions") ==
+                                                       "close" else "")
+             + f"; trading resumes {r.get('news_minutes_after')} min after. Zones touched during news are never used."),
+            ("Weekend", f"Friday {r.get('friday_close_utc')} UTC all limits deleted; new orders from Monday "
+                        f"{r.get('monday_open_utc')} UTC."),
+            ("Channel messages", "Invalid / delete limits, breakeven, exit, close, SL update and edited signals "
+                                 "are followed automatically."),
+        ]
+        return [{"rule": k, "text": v} for k, v in out]
+
     def tp_from(self):
         return str(self.rules.get("tp_from") or "entry").lower()
 
