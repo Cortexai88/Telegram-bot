@@ -1,5 +1,5 @@
 {
-  "version": "10",
+  "version": 11,
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -120,5 +120,9 @@
       "says": ""
     }
   },
-  "tp_from": "zone_end"
+  "tp_from": "zone_end",
+  "layers_by_channel": {
+    "ECLASS": 4
+  },
+  "layer_tp": "each"
 }
