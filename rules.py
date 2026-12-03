@@ -164,8 +164,7 @@ class Rules:
              + ("far zone edge (like the channel)" if str(r.get("tp_from")) == "zone_end" else "entry")
              + ("; each layer from its own entry" if r.get("layer_tp", "each") == "each" else "")),
             ("Stop loss", "As given in the signal (pips out of the zone)."),
-            ("Breakeven", f"SL to entry at +{r.get('breakeven_after_pips')} pips, or the signal's own value "
-                          "(E Class: 80 pips)."),
+            ("Breakeven", f"SL to entry at +{r.get('breakeven_after_pips')} pips, or the signal's own value if it gives one."),
             ("Pending orders", f"Placed when price is within {r.get('place_within_pips')} pips; removed (back to "
                                f"WAITING) if price goes {r.get('unplace_beyond_pips')}+ pips away."),
             ("After TP", "When any layer hits TP, the remaining pending layers are deleted."),
