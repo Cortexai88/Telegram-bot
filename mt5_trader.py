@@ -188,6 +188,14 @@ class Trader:
                 continue
             for o in mine:
                 self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
+            if len(mine) < len(st.get("tickets", [])):
+                # kuch layers bhar chuki thin: baaqi pending hata do, signal dobara mat lagao (double na ho)
+                st["tickets"] = [t for t in st.get("tickets", []) if t not in {o.ticket for o in mine}]
+                st["pending"] = False
+                log.warning("%s: NEWS (%s) - %d pending layer(s) removed (not placed again, trade already running).",
+                            st.get("label"), title, len(mine))
+                continue
+            st["done"], st["pending"] = True, False
             if st.get("sig"):
                 self.waiting.append({"label": st.get("label"), "msg_id": st.get("msg_id", key), "lot": st.get("lot"),
                                      "symbol": st["symbol"], "sig": st["sig"],
