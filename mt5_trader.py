@@ -982,6 +982,32 @@ class Trader:
                     m, n, self._rule("monday_open_utc", "02:00"))
 
     # ---------------- results (setup accuracy ke liye) ----------------
+    def check_layer_tp(self):
+        """Layers: koi ek layer TP par band ho gayi (market sirf pehli line chhu kar TP gaya) to baaqi
+        pending layers foran delete. Har 5 second."""
+        if self.dry or not (mt5 and self.connected):
+            return
+        orders = {o.ticket: o for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]}
+        if not orders:
+            return
+        live_p = {p.identifier for p in (mt5.positions_get() or [])}
+        for st in self.state.values():
+            if not isinstance(st, dict) or st.get("done") or len(st.get("tickets", [])) < 2:
+                continue
+            tk = set(st["tickets"])
+            left = [orders[t] for t in tk if t in orders]
+            if not left:
+                continue
+            closed = tk - set(orders) - live_p
+            if not any(d.reason == mt5.DEAL_REASON_TP for t in closed
+                       for d in (mt5.history_deals_get(position=t) or []) if d.entry == mt5.DEAL_ENTRY_OUT):
+                continue
+            for o in left:
+                self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
+            st["pending"] = False
+            self._save()
+            log.warning("%s: a layer hit TP, %d remaining pending layer(s) deleted.", st.get("label"), len(left))
+
     def check_results(self):
         """PENDING -> OPEN jab fill ho, aur trade band hone par TP / SL / BE result register mein."""
         if self.dry or not (mt5 and self.connected):
