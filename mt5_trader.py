@@ -250,6 +250,8 @@ class Trader:
         if sig is not None:
             r.update({"symbol": sym or sig.symbol, "side": sig.side, "entry": sig.entry, "sl": sig.sl,
                       "tp": (sig.tps or [None])[0], "zone": list(sig.entry_range) if sig.entry_range else None})
+            if getattr(sig, "be_pips", None):
+                r["be_pips"] = sig.be_pips
         r["status"] = status
         if note:
             r["note"] = note
@@ -269,14 +271,14 @@ class Trader:
         r.update({k: v for k, v in (meta or {}).items() if v not in (None, "", False)})
         self.register[label] = r
 
-    def find_label(self, channel, num, days=14):
+    def find_label(self, channel, num, days=14, exclude=None):
         """Channel follow-up '#28 GOLD' / 'XAUUSD:17' -> hamara label (DFC-005). Number 14 din tak valid."""
         if not channel or not num:
             return None
         cut = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - days * 86400))
         hits = [r for r in self.register.values() if isinstance(r, dict) and r.get("channel") == channel
                 and str(r.get("num")) == str(num) and str(r.get("created", "")) >= cut
-                and r.get("status") not in ("DUPLICATE", "SKIP", "FAIL", "UPDATED")]
+                and r.get("status") not in ("DUPLICATE", "SKIP", "FAIL", "UPDATED") and r.get("label") != exclude]
         hits.sort(key=lambda r: r.get("created", ""))
         return hits[-1]["label"] if hits else None
 
@@ -374,7 +376,7 @@ class Trader:
             self._reg(label, "SKIP", sig, None, "symbol not found")
             return
         if not from_waiting and meta.get("num"):
-            old = self.find_label(meta.get("channel"), meta.get("num"))
+            old = self.find_label(meta.get("channel"), meta.get("num"), exclude=label)   # khud ko nahi
             o = self.register.get(old) or {}
             oz, nz = o.get("zone"), sig.entry_range
             ost = str(o.get("status", ""))
@@ -501,20 +503,39 @@ class Trader:
         lots = self._split(sym, total, len(tps))
         if len(lots) == 1 and len(tps) > 1:
             tps = [tps[0]]
+        orders = [(lt, tp, kind, price) for lt, tp in zip(lots, tps)]
 
-        if kind == "MARKET":
-            otype = (mt5.ORDER_TYPE_BUY if sig.side == "BUY" else mt5.ORDER_TYPE_SELL) if mt5 else sig.side
-            action = mt5.TRADE_ACTION_DEAL if mt5 else "DEAL"
-        else:
-            name = f"ORDER_TYPE_{sig.side}_{kind}"
-            otype = getattr(mt5, name) if mt5 else name
-            action = mt5.TRADE_ACTION_PENDING if mt5 else "PENDING"
+        # Layers (channel ka tareeqa): zone mein n barabar entries, near edge se far edge tak, lot n hisson mein
+        n_lay = self._layers(meta.get("channel"))
+        if n_lay > 1 and sig.entry_range and sig.order_kind == "LIMIT" and len(tps) == 1:
+            buy = sig.side == "BUY"
+            lo, hi = sig.entry_range
+            near, far = (hi, lo) if buy else (lo, hi)
+            llots = self._split(sym, total, n_lay)
+            n_lay = len(llots)
+            prices = [round(near + (far - near) * i / (n_lay - 1), 2) for i in range(n_lay)] if n_lay > 1 else [near]
+            each = str(self._rule("layer_tp", "each")).lower() == "each"
+            orders = []
+            for lt, lp in zip(llots, prices):
+                tp = tps[0]
+                if tp and each:                        # har layer ka TP us layer ki entry se (TP common far se)
+                    tp = round(tp + (lp - far), 2)
+                passed = mt5 and ((buy and market <= lp) or (not buy and market >= lp))
+                orders.append((lt, tp, "MARKET" if passed else "LIMIT", market if passed else lp))
+            log.info("%s: %d layers %s, lot %s each.", label, len(orders), prices, llots[0])
 
         tickets = []
-        for i, (lot, tp) in enumerate(zip(lots, tps), 1):
+        for i, (lot, tp, okind, oprice) in enumerate(orders, 1):
+            if okind == "MARKET":
+                otype = (mt5.ORDER_TYPE_BUY if sig.side == "BUY" else mt5.ORDER_TYPE_SELL) if mt5 else sig.side
+                action = mt5.TRADE_ACTION_DEAL if mt5 else "DEAL"
+            else:
+                name = f"ORDER_TYPE_{sig.side}_{okind}"
+                otype = getattr(mt5, name) if mt5 else name
+                action = mt5.TRADE_ACTION_PENDING if mt5 else "PENDING"
             req = {
                 "action": action, "symbol": sym, "volume": lot, "type": otype,
-                "price": price, "deviation": self.cfg["SLIPPAGE_POINTS"],
+                "price": oprice, "deviation": self.cfg["SLIPPAGE_POINTS"],
                 "magic": self.cfg["MAGIC"], "comment": f"{label}-TP{i}"[:31],
                 "type_time": mt5.ORDER_TIME_GTC if mt5 else 0,
             }
@@ -529,9 +550,12 @@ class Trader:
                 tickets.append(t)
             self.session_log.append({
                 "label": label, "time": time.strftime("%H:%M:%S"), "symbol": sym, "side": sig.side, "lot": lot,
-                "price": price, "sl": sig.sl, "tp": tp,
+                "price": oprice, "sl": sig.sl, "tp": tp,
                 "status": ("DRY RUN" if self.dry else "OPEN") if t else "FAIL"})
         if tickets:
+            kind = "MARKET" if all(o[2] == "MARKET" for o in orders) else "LIMIT"
+            price = orders[0][3]
+            tps = [o[1] for o in orders]
             self._reg(label, "PENDING" if kind != "MARKET" else "OPEN", sig, sym)
         elif not self.dry:
             self._reg(label, "FAIL", sig, sym, "MT5 rejected the order: " + str(getattr(self, "last_fail", "") or ""))
@@ -542,6 +566,14 @@ class Trader:
                                        "near_seen": False, "lot": lot, "msg_id": msg_id,
                                        "sig": __import__("dataclasses").asdict(sig)}
             self._save()
+
+    def _layers(self, channel):
+        """Kitni layers: rules 'layers_by_channel' {"ECLASS": 4}, warna 'layers' (1 = ek hi trade)."""
+        n = (self._rule("layers_by_channel", {}) or {}).get(channel or "", self._rule("layers", 1))
+        try:
+            return max(1, int(n or 1))
+        except (TypeError, ValueError):
+            return 1
 
     def _filling(self, sym):
         fm = mt5.symbol_info(sym).filling_mode
@@ -737,7 +769,9 @@ class Trader:
             if not tick:
                 continue
             gain = ((tick.bid - p.price_open) if buy else (p.price_open - tick.ask)) / pip
-            if gain >= be_pips:
+            lb = str(p.comment or "").rsplit("-TP", 1)[0]
+            need = float((self.register.get(lb) or {}).get("be_pips") or be_pips)   # signal ka apna BE (E Class 80)
+            if gain >= need:
                 r = self._send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
                                 "sl": p.price_open, "tp": p.tp, "magic": self.cfg["MAGIC"]})
                 if r:

@@ -391,6 +391,21 @@ class BotEngine:
             await asyncio.get_running_loop().run_in_executor(
                 None, process, text, event.id, title, reply_to, event.date, False)
 
+        @self.client.on(events.MessageEdited(chats=chats))
+        async def on_edit(event):
+            """Channel ne signal EDIT kiya (zone/SL badla): naya signal ki tarah, same number = purana replace."""
+            text = event.raw_text or ""
+            p = parse(text, dict(cfg["SIGNAL_ALIASES"]))
+            if not (isinstance(p, Signal) and is_complete(p) and signal_number(text)):
+                return
+            log.info("Edited message: %s", text.replace("\n", " | ")[:150])
+            try:
+                title = (await event.get_chat()).title or ""
+            except Exception:
+                title = ""
+            await asyncio.get_running_loop().run_in_executor(
+                None, process, text, f"{event.id}e{int(time.time())}", title, None, event.date, False)
+
         async def backfill(since):
             """App band thi ya baad mein start hui: aaj ke channel messages purani tarteeb se chalao.
             Jo signal ki entry pehle hi lag chuki (ya TP1 tak chala gaya) woh skip, baaqi rules ke mutabiq lagenge."""

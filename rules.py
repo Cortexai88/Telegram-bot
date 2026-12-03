@@ -52,6 +52,9 @@ DEFAULT_RULES = {
     "monday_open_utc": "02:00",
     "risky_lot_factor": 1,        # channel "risky / small lot" kahe to lot x yeh (1 = band)
     "setup_history": {},
+    "layers": 1,                  # zone mein kitni entries (1 = ek trade near edge par)
+    "layers_by_channel": {},      # e.g. {"ECLASS": 4, "DFC": 4}
+    "layer_tp": "each",           # each = har layer ka TP uski entry se; common = sab ka ek TP
     "tp_from": "entry",           # TP pips kahan se: entry / zone_end (channel jaisa, zone ki door wali edge)
     "max_zone_pips": 200,         # is se bara zone = signal mein typo, skip + alert
     "day_start_utc_offset": 5,    # "aaj" kab se: Pakistan time (UTC+5) ki aadhi raat          # channel history se setup-wise TP/SL/BE (accuracy ke liye)

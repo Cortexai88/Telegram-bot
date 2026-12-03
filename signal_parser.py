@@ -49,6 +49,7 @@ class Signal:
     sl_pips: Optional[float] = None    # "SL: OUT ZONE OF 100 PIPS"
     tp_pips: List[float] = field(default_factory=list)   # "TP.1 100PIPS"
     tp_open: bool = False              # "TP3 Open" = ek trade bina TP ke
+    be_pips: Optional[float] = None    # "SL to Breakeven: 80 Pips" (is signal ka apna BE)
 
 
 @dataclass
@@ -164,10 +165,14 @@ def parse(text: str, extra_aliases: Optional[dict] = None):
         if m:
             entry = float(m.group(1))
 
+    be_pips = None
+    m = re.search(r"\b(?:BREAK\s*EVEN|BREAKEVEN|BE)\b\s*[:@=\-]?\s*(?:AT\s+|AFTER\s+)?" + NUM + r"\s*PIPS?\b", t)
+    if m:
+        be_pips = float(m.group(1))
     if sl is not None and entry and sl < entry * 0.2:   # "SL:110" = 110 pips (price nahi)
         sl, sl_pips = None, sl
     return Signal(symbol=symbol, side=side, order_kind=kind, entry=entry,
-                  entry_range=rng, sl=sl, tps=tps, sl_pips=sl_pips, tp_pips=tp_pips, tp_open=tp_open)
+                  entry_range=rng, sl=sl, tps=tps, sl_pips=sl_pips, tp_pips=tp_pips, tp_open=tp_open, be_pips=be_pips)
 
 
 def is_complete(sig) -> bool:

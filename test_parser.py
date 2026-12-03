@@ -97,3 +97,12 @@ r = parse("#27 GOLD\nBUY ZONE:4101.70-4097.70\nSL:110\n\nTP.1 110 PIPS, TP:2 150
 assert r.sl is None and r.sl_pips == 110, r
 assert kind("XAUUSD:28  \n Still valid") is None
 print("Replay audit cases: OK")
+
+# ---- E Class format (3 Dec 2026): BE pips inside the signal ----
+r = parse("XAUUSD: 9\nBUY LIMIT:3635-3631\nSL: OUT ZONE OF 100 PIPS\nTP:1. 100 Pips | SL to Breakeven: 80 Pips\n"
+          "Tp:2. 150 Pips.\nCount from the zone's reverse point.")
+resolve(r, None, "near", "zone_end")
+assert (r.be_pips, r.sl, r.tps[0]) == (80.0, 3621.0, 3641.0), r
+assert parse("#104 GOLD\nBUY LIMIT:3613-3609\nSL:90 pips out from end of zone\nTP.1 80 PIPS\n"
+             "AFTER TP.1 SL MOVE TO BE.").be_pips is None
+print("E Class BE pips: OK")
