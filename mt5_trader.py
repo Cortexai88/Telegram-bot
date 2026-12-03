@@ -569,9 +569,10 @@ class Trader:
 
     def _layers(self, channel):
         """Kitni layers: rules 'layers_by_channel' {"ECLASS": 4}, warna 'layers' (1 = ek hi trade)."""
-        n = (self._rule("layers_by_channel", {}) or {}).get(channel or "", self._rule("layers", 1))
+        local = os.getenv(f"LAYERS_{channel}", "").strip() if channel else ""   # Settings (VPS) pehle
+        n = local or (self._rule("layers_by_channel", {}) or {}).get(channel or "", self._rule("layers", 1))
         try:
-            return max(1, int(n or 1))
+            return max(1, int(float(n or 1)))
         except (TypeError, ValueError):
             return 1
 

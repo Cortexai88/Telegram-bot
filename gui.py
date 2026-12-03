@@ -224,6 +224,15 @@ class BotEngine:
         if self.trader:
             self.trader.shutdown()
 
+    @staticmethod
+    def channel_lot(chan):
+        """Settings: har channel ka apna lot (LOT_ECLASS / LOT_DFC). Khaali = aam lot."""
+        try:
+            v = float(env(f"LOT_{chan}", "") or 0)
+        except ValueError:
+            return None
+        return v if v > 0 else None
+
     async def _qr_login(self):
         """Login bina code ke: phone ke Telegram se QR scan (Settings > Devices > Link Desktop Device).
         'Use phone code instead' dabane par purana phone + code wala tareeqa."""
@@ -367,7 +376,7 @@ class BotEngine:
                         meta["signal_time"] = when.strftime("%Y-%m-%d %H:%M UTC")
                     log.info("%s (%s): %s %s%s%s", label, title or "?", result.side, result.symbol,
                              f" #{num}" if num else "", f" [{setup}]" if setup else "")
-                    self.trader.open_signal(result, msg_id, lot=rules.lot_for(result.symbol), label=label, meta=meta,
+                    self.trader.open_signal(result, msg_id, lot=self.channel_lot(chan) or rules.lot_for(result.symbol), label=label, meta=meta,
                                             since_ts=when.timestamp() if (backfill and when) else None)
                 elif result and not backfill:
                     for cmd in result:
@@ -540,6 +549,10 @@ SETTINGS = [  # (key, label, type, hint)
     ("TG_API_ID", "Telegram API ID", "text", "from my.telegram.org"),
     ("TG_API_HASH", "Telegram API Hash", "secret", ""),
     ("FIXED_LOT", "Lot size (per signal)", "text", "e.g. 0.01"),
+    ("LOT_ECLASS", "E Class lot (per signal)", "text", "Empty = lot size above"),
+    ("LAYERS_ECLASS", "E Class layers", "text", "Entries in the zone, e.g. 4 (1 = single)"),
+    ("LOT_DFC", "DFC lot (per signal)", "text", "Empty = lot size above"),
+    ("LAYERS_DFC", "DFC layers", "text", "Empty = cloud rules"),
     ("RISK_PERCENT", "Risk %", "text", "0 = use fixed lot above"),
     ("MAX_TPS", "Trades per signal (TPs)", "text", "One trade per TP"),
     ("SYMBOL_SUFFIX", "Symbol suffix", "text", "Leave empty for XAUUSD"),
@@ -1064,7 +1077,8 @@ class App:
         ctk.CTkLabel(d, text="Settings", font=F(20, "bold"), text_color=TEXT).pack(anchor="w", padx=24, pady=(20, 2))
         ctk.CTkLabel(d, text="All of this is saved in the .env file on this computer only.", font=F(12),
                      text_color=MUTED).pack(anchor="w", padx=24, pady=(0, 10))
-        body = ctk.CTkFrame(d, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+        body = ctk.CTkScrollableFrame(d, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER,
+                                      height=420)
         body.pack(fill="x", padx=20)
         body.grid_columnconfigure(1, weight=1)
         vars_ = {}
@@ -1105,11 +1119,14 @@ class App:
             if api and not api.isdigit():
                 err.configure(text="API ID must be a number.")
                 return
-            for name in ("FIXED_LOT", "RISK_PERCENT"):
+            for name in ("FIXED_LOT", "RISK_PERCENT", "LOT_ECLASS", "LOT_DFC", "LAYERS_ECLASS", "LAYERS_DFC"):
                 try:
-                    float(vars_[name][0].get().strip() or 0)
+                    x = float(vars_[name][0].get().strip() or 0)
                 except ValueError:
                     err.configure(text=f"{name} must be a number.")
+                    return
+                if name.startswith("LAYERS") and (x < 0 or x > 10 or x != int(x)):
+                    err.configure(text="Layers must be a whole number from 1 to 10.")
                     return
             for k, (v, typ) in vars_.items():
                 set_env(k, ("true" if v.get() else "false") if typ == "bool" else v.get().strip())
