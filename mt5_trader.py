@@ -982,6 +982,45 @@ class Trader:
                     m, n, self._rule("monday_open_utc", "02:00"))
 
     # ---------------- results (setup accuracy ke liye) ----------------
+    def check_far_pending(self):
+        """Pending order laga tha, market phir door chala gaya (150+ pips): order delete, signal wapas WAITING.
+        Market dobara 100 pips (place_within_pips) ke andar aaye to order phir lagega."""
+        far = float(self._rule("unplace_beyond_pips", 0) or 0)
+        if not far or self.dry or not (mt5 and self.connected):
+            return
+        orders = {o.ticket: o for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]}
+        if not orders:
+            return
+        live_p = {p.identifier for p in (mt5.positions_get() or [])}
+        changed = False
+        for key, st in self.state.items():
+            if not isinstance(st, dict) or st.get("done") or not st.get("sig"):
+                continue
+            tk = set(st.get("tickets", []))
+            mine = [orders[t] for t in tk if t in orders]
+            if not mine or tk & live_p or len(mine) != len(tk):     # koi layer bhar gayi/band hui: mat chhedo
+                continue
+            tick = mt5.symbol_info_tick(st["symbol"])
+            if not tick:
+                continue
+            px = tick.ask if st["side"] == "BUY" else tick.bid
+            dist = abs(px - float(st["entry"])) / self._pip(st["symbol"])
+            if dist < far:
+                continue
+            for o in mine:
+                self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": o.ticket})
+            st["done"], st["pending"] = True, False
+            self.waiting.append({"label": st.get("label"), "msg_id": st.get("msg_id", key), "lot": st.get("lot"),
+                                 "symbol": st["symbol"], "sig": st["sig"], "created": time.strftime("%Y-%m-%d %H:%M"),
+                                 "_seen": time.time()})
+            self._reg(st.get("label"), "WAITING", note=f"market {dist:.0f} pips away, limit removed (placed again within "
+                                                        f"{self._rule('place_within_pips', 100)} pips)")
+            log.info("%s: market %.0f pips away, pending removed, back to WAITING.", st.get("label"), dist)
+            changed = True
+        if changed:
+            self._save()
+            self._save_waiting()
+
     def check_layer_tp(self):
         """Layers: koi ek layer TP par band ho gayi (market sirf pehli line chhu kar TP gaya) to baaqi
         pending layers foran delete. Har 5 second."""

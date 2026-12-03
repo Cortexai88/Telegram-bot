@@ -52,6 +52,7 @@ DEFAULT_RULES = {
     "monday_open_utc": "02:00",
     "risky_lot_factor": 1,        # channel "risky / small lot" kahe to lot x yeh (1 = band)
     "setup_history": {},
+    "unplace_beyond_pips": 0,     # e.g. 150 = pending laga tha aur market itna door gaya to delete, wapas WAITING
     "layers": 1,                  # zone mein kitni entries (1 = ek trade near edge par)
     "layers_by_channel": {},      # e.g. {"ECLASS": 4, "DFC": 4}
     "layer_tp": "each",           # each = har layer ka TP uski entry se; common = sab ka ek TP

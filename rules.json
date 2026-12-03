@@ -1,5 +1,5 @@
 {
-  "version": 11,
+  "version": 12,
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -124,5 +124,6 @@
   "layers_by_channel": {
     "ECLASS": 4
   },
-  "layer_tp": "each"
+  "layer_tp": "each",
+  "unplace_beyond_pips": 150
 }

@@ -449,6 +449,7 @@ class BotEngine:
                     await ex(None, self.trader.check_news)
                     await ex(None, self.trader.check_waiting)
                     await ex(None, self.trader.check_layer_tp)
+                    await ex(None, self.trader.check_far_pending)
                     await ex(None, self.trader.check_results)
                     if rr.rules.get("cancel_if_tp1_before_entry", True):
                         await ex(None, self.trader.check_missed)
