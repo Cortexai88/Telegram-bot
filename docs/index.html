@@ -380,11 +380,12 @@ async function load(){
   checkLatest();
 }
 let pPer = 'today', pCh = 'ALL';
+const PPER = [['today','Today',0],['7d','7 days',7],['15d','15 days',15],['21d','21 days',21],['30d','30 days',30],['3m','3 months',90],['6m','6 months',180],['1y','1 year',365],['all','All',null]];
 const money = v => v == null ? '—' : (v >= 0 ? '+' : '') + Number(v).toFixed(2);
 const pcol = v => v > 0 ? 'var(--green)' : v < 0 ? 'var(--red)' : 'var(--ink)';
 function renderPaper(){
   const P = (cur && cur.paper) || null;
-  const per = [['today','Today'],['week','This week'],['month','This month'],['all','All']];
+  const per = PPER;
   const chs = [['ALL','All'],['DFC','DFC'],['ECLASS','E Class']];
   $('pper').innerHTML = per.map(([k,n]) => `<button class="${k===pPer?'on':''}" data-pper="${k}">${n}</button>`).join('');
   $('pch').innerHTML = chs.map(([k,n]) => `<button class="${k===pCh?'on':''}" data-pch="${k}">${n}</button>`).join('');
@@ -395,12 +396,14 @@ function renderPaper(){
     + `<div class="card"><div class="k">Real P/L (layers)</div><div class="v" style="color:${pcol(s.real_pnl)}">${money(s.real_pnl)}</div><div class="d">${s.real_tp} TP / ${s.real_sl} SL · closed trades</div></div>`
     + `<div class="card" style="grid-column:1/-1"><div class="pr"><span class="d">Signals</span><span></span><span class="r">${s.signals}</span>
         <span class="d">Paper trades filled</span><span></span><span class="r">${s.tp + s.sl + s.open}${s.open ? ' ('+s.open+' open)' : ''}</span>
-        <span class="d">Not filled / missed / cancelled</span><span></span><span class="r">${s.no_trade}</span></div></div>`;
+        <span class="d">Not filled / missed / cancelled</span><span></span><span class="r">${s.no_trade}</span></div></div>`
+    + [['DFC','DFC'],['ECLASS','E Class']].map(([k,n]) => { const c = ((P.summary || {})[pPer] || {})[k];
+        return `<div class="card"><div class="k">${n}</div>${c ? `<div class="v" style="color:${pcol(c.money)}">${money(c.money)}</div><div class="d">paper · ${c.tp} TP / ${c.sl} SL${c.win!=null?' · win '+c.win+'%':''}</div><div class="d">real <b style="color:${pcol(c.real_pnl)}">${money(c.real_pnl)}</b> · ${c.signals} signals</div>` : '<div class="d">No signals</div>'}</div>`; }).join('');
   const today = new Date(Date.now() + 5*3600000);
   const d0 = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
-  if (pPer === 'week') d0.setUTCDate(d0.getUTCDate() - ((d0.getUTCDay() + 6) % 7));
-  if (pPer === 'month') d0.setUTCDate(1);
-  const since = pPer === 'all' ? '' : d0.toISOString().slice(0,10);
+  const days = (PPER.find(x => x[0] === pPer) || [0,0,0])[2];
+  if (days) d0.setUTCDate(d0.getUTCDate() - (days - 1));
+  const since = days === null ? '' : d0.toISOString().slice(0,10);
   const rows = (P.rows || []).filter(r => r.day >= since && (pCh === 'ALL' || r.channel === pCh));
   const rc = v => v === 'TP' ? 'var(--green)' : (v === 'SL' || v === 'FAIL') ? 'var(--red)' : (v === 'OPEN' || v === 'BE') ? 'var(--blue)' : 'var(--mute)';
   $('plist').innerHTML = rows.length ? rows.slice(0, 150).map(r => `<div class="t"><div class="h"><span class="lb">${chIcon(r.label)}${esc(sigName(r.label))}</span><span class="side ${esc(r.side)}">${esc(r.side)}</span>

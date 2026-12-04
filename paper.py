@@ -211,17 +211,17 @@ def _day(ts, utc_offset_h):
     return dt.datetime.utcfromtimestamp(ts + utc_offset_h * 3600).date()
 
 
+# (key, naam, kitne din peeche) - aaj samet. 0 = sirf aaj, None = sab
+PERIODS = (("today", "Today", 0), ("7d", "7 days", 7), ("15d", "15 days", 15), ("21d", "21 days", 21),
+           ("30d", "30 days", 30), ("3m", "3 months", 90), ("6m", "6 months", 180), ("1y", "1 year", 365),
+           ("all", "All", None))
+
+
 def period_start(name, today):
-    if name == "today":
-        return today
-    if name == "week":
-        return today - dt.timedelta(days=today.weekday())
-    if name == "month":
-        return today.replace(day=1)
-    return dt.date(1970, 1, 1)
-
-
-PERIODS = (("today", "Today"), ("week", "This week"), ("month", "This month"), ("all", "All"))
+    days = next((d for k, _, d in PERIODS if k == name), 0)
+    if days is None:
+        return dt.date(1970, 1, 1)
+    return today - dt.timedelta(days=max(0, days - 1))
 
 
 def rows(book, register, utc_offset_h=5):
@@ -246,7 +246,7 @@ def summary(rows_, utc_offset_h=5, now=None):
     """{period: {channel|ALL: stats}} - paper vs real."""
     today = _day(now or time.time(), utc_offset_h)
     res = {}
-    for key, _ in PERIODS:
+    for key, _, _ in PERIODS:
         since = str(period_start(key, today))
         per = {}
         for r in rows_:

@@ -65,3 +65,9 @@ assert (a["signals"], a["tp"], a["sl"], a["win"], a["pips"], a["money"], a["real
 assert sm["today"]["DFC"]["money"] == 60.0
 assert sm["all"]["ECLASS"]["signals"] == 2 and sm["all"]["ECLASS"]["no_trade"] == 1
 print("paper tests OK")
+import datetime as _dt
+d = _dt.date(2026, 12, 5)
+assert paper.period_start("today", d) == d and paper.period_start("7d", d) == _dt.date(2026, 11, 29)
+assert paper.period_start("1y", d) == _dt.date(2025, 12, 6) and paper.period_start("all", d).year == 1970
+assert set(sm) == {k for k, _, _ in paper.PERIODS}
+print("periods OK")
