@@ -187,9 +187,10 @@ class PaperBook:
                              if row.get("pips") is not None else "")
         if changed:
             try:
-                json.dump(self.book, open(PAPER_FILE, "w"), indent=1)
-            except OSError:
-                pass
+                from storage import save_json
+                save_json(PAPER_FILE, self.book, indent=1)
+            except Exception as e:
+                log.debug("paper save: %s", e)
 
 
 # ---------------- reports (app + web) ----------------

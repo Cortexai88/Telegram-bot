@@ -320,8 +320,8 @@ async function load(){
   const s = JSON.parse(st); cur = s;
   let reg = {};
   try { reg = JSON.parse(await gh('signals_register.json') || '{}'); regMap = reg; } catch(e){}
-  const old = (Date.now() - Date.parse(String(s.updated_utc).replace(' ','T')+'Z')) > 15*60000;
-  $('upd').textContent = `v${s.version} · ${ago(s.updated_utc)}` + (old ? ' · App seems offline!' : '');
+  const old = (Date.now() - Date.parse(String(s.updated_utc).replace(' ','T')+'Z')) > (s.heartbeat ? s.heartbeat * 2500 : 15*60000);   // app har 'heartbeat' sec status bhejti hai
+  $('upd').textContent = `v${s.version} · ${ago(s.updated_utc)}` + (old ? ' · App not reporting (VPS or app may be off)' : '');
   $('upd').className = 'sub' + (old ? ' e' : '');
   const m = $('mode'); m.textContent = s.dry_run ? 'DRY RUN' : '● LIVE';
   m.style.background = s.dry_run ? 'var(--amber)' : 'var(--red)'; m.style.color = s.dry_run ? '#111' : '#fff';
@@ -334,7 +334,7 @@ async function load(){
   (s.setups || []).forEach(x => setupMap[x.setup] = x.acc);
   const tgOk = s.running && s.telegram === 'Connected', mtOk = !/not connected/.test(s.mt5);
   $('acct').textContent = mtOk ? s.mt5 : 'MT5 not connected';
-  $('cards').innerHTML = card('Bot', s.running ? 'Running' : 'Stopped', s.running ? 'var(--green)' : 'var(--red)', s.market_closed ? 'Weekend: resumes Mon 02:00 UTC' : 'v' + s.version, 'bot')
+  $('cards').innerHTML = card('Bot', old ? 'No signal' : (s.running ? 'Running' : 'Stopped'), old ? 'var(--amber)' : (s.running ? 'var(--green)' : 'var(--red)'), s.market_closed ? 'Weekend: resumes Mon 02:00 UTC' : 'v' + s.version, 'bot')
     + card('Telegram', tgOk?'Connected':(s.running?s.telegram:'Off'), tgOk?'var(--green)':'var(--amber)', String(s.channels||'-'), 'tg')
     + card('MetaTrader 5', mtOk?'Connected':'Off', mtOk?'var(--green)':'var(--red)', s.mt5, 'mt5')
     + card('Lot / rules', (s.lot||'-') + ' lot', 'var(--gold)', 'rules v' + (s.rules_version||'-'), 'lot');
@@ -438,7 +438,7 @@ async function sendCmd(cmd, value){
     const r = await fetch(base, { method: 'PUT', headers: h, body: JSON.stringify({ message: 'cmd ' + cmd, content: btoa(unescape(encodeURIComponent(body))), ...(sha ? { sha } : {}) }) });
     if (!r.ok) throw new Error(r.status === 403 || r.status === 404 ? 'token needs read & write access' : 'GitHub ' + r.status);
     showRes(`Sent "${cmd}". The app will run it in 20–40 seconds...`);
-    setTimeout(load, 25000); setTimeout(load, 45000);
+    setTimeout(load, 25000); setTimeout(load, 45000); setTimeout(load, 75000);
   } catch(e){ showRes('Command failed: ' + e.message); }
 }
 document.querySelectorAll('[data-c]').forEach(b => b.addEventListener('click', () => {

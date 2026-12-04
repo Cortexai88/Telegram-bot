@@ -1,11 +1,13 @@
 """MT5 par orders lagane / manage karne ka code (sirf Windows + MT5 terminal par chalta hai)."""
 import dataclasses
-import json
+import functools
 import logging
 import os
+import threading
 import time
 
 from alerts import alert
+from storage import load_json, save_json
 
 log = logging.getLogger("trader")
 
@@ -22,42 +24,115 @@ COUNT_FILE = "signal_counters.json"
 REG_FILE = "signals_register.json"       # har signal ka record (WAITING / PENDING / OPEN / CANCELLED ...)
 
 
+MAX_TRIES = 15                            # WAITING signal ko MT5 itni dafa mana kare to chhor do (alert)
+
+
+class MT5NotReady(Exception):
+    """MT5 terminal abhi tayyar nahi (VPS restart ke baad band, login nahi hua...). Bot ruk-ta nahi, dobara try karta hai."""
+
+
+def locked(fn):
+    """Ek waqt mein sirf ek kaam (naya signal, checks, web commands, GUI list): files aur MT5 orders double na hon."""
+    @functools.wraps(fn)
+    def wrap(self, *a, **k):
+        with self.lock:
+            return fn(self, *a, **k)
+    return wrap
+
+
 class Trader:
     def __init__(self, cfg):
         self.cfg = cfg
         self.dry = cfg["DRY_RUN"]
-        self.state = json.load(open(STATE_FILE)) if os.path.exists(STATE_FILE) else {}
+        self.lock = threading.RLock()
+        self.state = load_json(STATE_FILE, {})
         self.session_log = []      # is session ke trades (DRY RUN mein bhi), GUI ke liye
-        self.waiting = json.load(open(WAIT_FILE)) if os.path.exists(WAIT_FILE) else []
-        try:
-            self.register = json.load(open(REG_FILE)) if os.path.exists(REG_FILE) else {}
-        except ValueError:
-            self.register = {}
-        self.counters = json.load(open(COUNT_FILE)) if os.path.exists(COUNT_FILE) else {}
+        self.waiting = load_json(WAIT_FILE, [])
+        self.register = load_json(REG_FILE, {})
+        self.counters = load_json(COUNT_FILE, {})
+        for name in ("state", "register", "counters"):
+            if not isinstance(getattr(self, name), dict):
+                setattr(self, name, {})
+        if not isinstance(self.waiting, list):
+            self.waiting = []
         self.rules = None          # GUI rules object (pip size, 150 pips wala rule)
         self.connected = False
+        self.login = None
+        self._sym_cache = {}
         self.account_text = "DRY RUN (no MT5)"
         if mt5 is None:
             if not self.dry:
                 raise SystemExit("MetaTrader5 package failed to load ("
                                  + (MT5_IMPORT_ERROR or "not found") + "). Please send a screenshot of this error.")
             return
+        self._connect()
+
+    def _connect(self):
+        """MT5 se juro. Na jure to MT5NotReady (bot band nahi hota, thori dair baad dobara try)."""
+        cfg = self.cfg
         kw = {}
         if cfg["MT5_PATH"]:
             kw["path"] = cfg["MT5_PATH"]
         if cfg["MT5_LOGIN"]:
             kw.update(login=int(cfg["MT5_LOGIN"]), password=cfg["MT5_PASSWORD"], server=cfg["MT5_SERVER"])
         if not mt5.initialize(**kw):
-            raise SystemExit(f"Could not connect to MT5: {mt5.last_error()}")
+            self.connected = False
+            raise MT5NotReady(f"Could not connect to MT5: {mt5.last_error()}. Is the MT5 terminal open and logged in?")
         info = mt5.account_info()
+        if info is None:
+            self.connected = False
+            raise MT5NotReady("MT5 is open but no trading account is logged in.")
         self.connected = True
+        self._sym_cache = {}
         demo = info.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO
         self.account_text = f"{info.login} ({'DEMO' if demo else 'REAL'}) {info.balance:.2f} {info.currency}"
+        if self.login is not None and self.login != info.login:
+            log.warning("MT5 account changed: %s -> %s.", self.login, info.login)
+        self.login = info.login
         log.info("MT5 connected: account %s, balance %s %s, server %s",
                  info.login, info.balance, info.currency, info.server)
         if info.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
             log.warning("!!! THIS IS A REAL ACCOUNT. Test on demo first. !!!")
         self._fix_waiting_symbols()
+
+    @locked
+    def ensure_connected(self):
+        """Har 5 second: MT5 terminal / account zinda hai? Nahi to dobara juro. True = sab theek."""
+        if self.dry or mt5 is None:
+            return True
+        try:
+            ok = mt5.terminal_info() is not None and mt5.account_info() is not None
+        except Exception:
+            ok = False
+        if ok:
+            if not self.connected:
+                self.connected = True
+            info = mt5.account_info()
+            if info is not None and self.login is not None and info.login != self.login:
+                self._connect()                   # terminal mein account badal diya gaya
+            elif info is not None:
+                demo = info.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO
+                self.account_text = f"{info.login} ({'DEMO' if demo else 'REAL'}) {info.balance:.2f} {info.currency}"
+            return True
+        if self.connected:
+            log.error("MT5 connection lost. Reconnecting...")
+            alert("MT5 connection lost on the VPS. AutoPips is reconnecting.", key="mt5down", every=1800)
+        self.connected = False
+        self.account_text = "MT5 reconnecting..."
+        if time.time() - getattr(self, "_reconnect_t", 0) < 30:
+            return False
+        self._reconnect_t = time.time()
+        try:
+            mt5.shutdown()
+        except Exception:
+            pass
+        try:
+            self._connect()
+            log.info("MT5 reconnected.")
+            return True
+        except MT5NotReady as e:
+            log.warning("%s Retrying in 30 seconds.", e)
+            return False
 
     def _fix_waiting_symbols(self):
         """Account badla (demo / cent / standard): saved WAITING signals ka symbol is account ka bana do."""
@@ -73,7 +148,7 @@ class Trader:
 
     # ---------------- helpers ----------------
     def _save(self):
-        json.dump(self.state, open(STATE_FILE, "w"), indent=2)
+        save_json(STATE_FILE, self.state, indent=2)
 
     def _rule(self, key, default):
         r = self.rules.rules if self.rules else {}
@@ -86,17 +161,27 @@ class Trader:
             symbol.endswith(self.cfg["SYMBOL_SUFFIX"]) else symbol
         return pip_size(base, self.rules.pip_sizes() if self.rules else None)
 
+    @locked
     def next_label(self, prefix):
         """DFC-001, DFC-002, ECLASS-001 ..."""
         n = int(self.counters.get(prefix, 0)) + 1
         self.counters[prefix] = n
-        json.dump(self.counters, open(COUNT_FILE, "w"))
+        save_json(COUNT_FILE, self.counters)
         return f"{prefix}-{n:03d}"
 
     def _save_waiting(self):
-        json.dump(self.waiting, open(WAIT_FILE, "w"), indent=2)
+        save_json(WAIT_FILE, self.waiting, indent=2)
 
     def broker_symbol(self, sym):
+        cache = self.__dict__.setdefault("_sym_cache", {})
+        if sym in cache and mt5 and mt5.symbol_info(cache[sym]) is not None:
+            return cache[sym]
+        found = self._find_symbol(sym)
+        if found:
+            cache[sym] = found
+        return found
+
+    def _find_symbol(self, sym):
         import re as _re
         mm = _re.match(r"^([A-Za-z]{6})(.{1,4})$", str(sym))
         if mm:                                    # purane account ka suffix hatao (XAUUSDc / XAUUSD.pro -> XAUUSD)
@@ -128,7 +213,6 @@ class Trader:
             log.error("Symbol %s not found at broker (tried: %s). Check SYMBOL_SUFFIX / SYMBOL_MAP.",
                       base, ", ".join(cands))
         return None
-        return sym
 
     def _lot(self, sym, side, entry, sl):
         if self.cfg["RISK_PERCENT"] <= 0 or sl is None or mt5 is None:
@@ -175,6 +259,16 @@ class Trader:
         log.info("Order OK ticket=%s %s", res.order, req.get("comment"))
         return res.order
 
+    def _live_lists(self):
+        """(positions, orders) is bot ke magic wale. MT5 error par (None, None): koi faisla mat karo."""
+        try:
+            poss, ords = mt5.positions_get(), mt5.orders_get()
+        except Exception:
+            return None, None
+        if poss is None or ords is None:
+            return None, None
+        return list(poss), list(ords)
+
     def algo_ok(self):
         """MT5 ka 'Algo Trading' button ON hai? OFF ho to koi order nahi lagta (10027)."""
         if self.dry or not (mt5 and self.connected):
@@ -199,6 +293,7 @@ class Trader:
         return n.active(int(self._rule("news_minutes_before", 30)), int(self._rule("news_minutes_after", 30)),
                         tuple(self._rule("news_currencies", ["USD"])), tuple(self._rule("news_impact", ["High"])))
 
+    @locked
     def check_news(self):
         """News window: bot ke pending orders hatao aur WAITING mein wapas daalo (news ke baad dobara lagenge).
         news_open_positions: keep / close / breakeven."""
@@ -294,10 +389,7 @@ class Trader:
         if status in self.ALERT and not label.startswith("TEST"):
             num = f" #{r['num']}" if r.get("num") else ""
             alert(f"{label}{num}: {status}" + (f" ({note})" if note else ""), key=f"{label}:{status}", every=3600)
-        try:
-            json.dump(self.register, open(REG_FILE, "w"), indent=1)
-        except OSError:
-            pass
+        save_json(REG_FILE, self.register, indent=1)
 
     def _set_meta(self, label, meta):
         """Signal ka channel, number, setup name, accuracy register mein."""
@@ -305,6 +397,7 @@ class Trader:
         r.update({k: v for k, v in (meta or {}).items() if v not in (None, "", False)})
         self.register[label] = r
 
+    @locked
     def find_label(self, channel, num, days=14, exclude=None):
         """Channel follow-up '#28 GOLD' / 'XAUUSD:17' -> hamara label (DFC-005). Number 14 din tak valid."""
         if not channel or not num:
@@ -352,6 +445,7 @@ class Trader:
         return False
 
     # ---------------- test trade (sirf DEMO) ----------------
+    @locked
     def test_trade(self, symbol="XAUUSD", lot=0.01, pips=100):
         """Check karne ke liye ek chhota market BUY, SL/TP +-100 pips. REAL account par kabhi nahi."""
         if self.dry or not (mt5 and self.connected):
@@ -400,6 +494,7 @@ class Trader:
                 return "MISSED"
         return None
 
+    @locked
     def open_signal(self, sig, msg_id, lot=None, label=None, from_waiting=False, meta=None, since_ts=None):
         label = label or f"tg{msg_id}"
         if meta:
@@ -463,17 +558,21 @@ class Trader:
         if mt5:
             tick = mt5.symbol_info_tick(sym)
             info = mt5.symbol_info(sym)
+            if tick is None or info is None or not tick.ask or not tick.bid:
+                # MT5 se price nahi mili (connection gaya / market band): signal mat khoyo, WAITING mein retry
+                log.warning("%s: no price from MT5 for %s right now, will retry.", label, sym)
+                if from_waiting:
+                    self._reg(label, "FAIL", sig, sym, "no price from MT5")
+                else:
+                    self._queue_retry(label, msg_id, lot, sym, sig, "no price from MT5, retrying")
+                return
             spread_pts = (tick.ask - tick.bid) / info.point
             if self.cfg["MAX_SPREAD_POINTS"] and spread_pts > self.cfg["MAX_SPREAD_POINTS"]:
                 log.warning("%s: spread %.0f points too high, will retry.", label, spread_pts)
                 if from_waiting:
                     self._reg(label, "FAIL", sig, sym, f"spread {spread_pts:.0f} points too high")
                 else:
-                    self.waiting.append({"label": label, "msg_id": msg_id, "lot": lot, "symbol": sym,
-                                         "sig": dataclasses.asdict(sig), "created": time.strftime("%Y-%m-%d %H:%M"),
-                                         "retry_after": time.time() + 60})
-                    self._save_waiting()
-                    self._reg(label, "WAITING", sig, sym, f"spread {spread_pts:.0f} points too high, retrying")
+                    self._queue_retry(label, msg_id, lot, sym, sig, f"spread {spread_pts:.0f} points too high, retrying")
                 return
             market = tick.ask if sig.side == "BUY" else tick.bid
             if sig.entry and abs(market - sig.entry) / market > 0.1:
@@ -594,14 +693,28 @@ class Trader:
             tps = [o[1] for o in orders]
             self._reg(label, "PENDING" if kind != "MARKET" else "OPEN", sig, sym)
         elif not self.dry:
-            self._reg(label, "FAIL", sig, sym, "MT5 rejected the order: " + str(getattr(self, "last_fail", "") or ""))
+            why = "MT5 rejected the order: " + str(getattr(self, "last_fail", "") or "")
+            self._reg(label, "FAIL", sig, sym, why)
+            if not from_waiting:               # naya signal: khoyo mat, 1 min baad dobara (check_waiting)
+                self._queue_retry(label, msg_id, lot, sym, sig, "retry: " + why)
         if tickets:
             first_tp = next((x for x in tps if x), None)
-            self.state[str(msg_id)] = {"symbol": sym, "entry": price, "tickets": tickets, "side": sig.side,
+            # key = label (har channel ke message number alag hote hain: DFC #5123 aur ECLASS #5123 takra jate the)
+            self.state[label] = {"symbol": sym, "entry": price, "tickets": tickets, "side": sig.side,
                                        "tp1": first_tp, "pending": kind != "MARKET", "label": label,
-                                       "near_seen": False, "lot": lot, "msg_id": msg_id,
+                                       "near_seen": False, "lot": lot, "msg_id": msg_id, "login": self.login,
                                        "sig": __import__("dataclasses").asdict(sig)}
             self._save()
+
+    def _queue_retry(self, label, msg_id, lot, sym, sig, note):
+        """Signal abhi nahi lag saka: WAITING mein daalo, check_waiting 1 min baad dobara try karega."""
+        if any(w.get("label") == label for w in self.waiting):
+            return
+        self.waiting.append({"label": label, "msg_id": msg_id, "lot": lot, "symbol": sym,
+                             "sig": dataclasses.asdict(sig), "created": time.strftime("%Y-%m-%d %H:%M"),
+                             "retry_after": time.time() + 60, "_seen": time.time()})
+        self._save_waiting()
+        self._reg(label, "WAITING", sig, sym, note)
 
     def _layers(self, channel):
         """Kitni layers: rules 'layers_by_channel' {"ECLASS": 4}, warna 'layers' (1 = ek hi trade)."""
@@ -626,8 +739,10 @@ class Trader:
         if self.dry:
             return [], []
         tickets = None
-        if reply_to and str(reply_to) in self.state:
-            tickets = set(self.state[str(reply_to)]["tickets"])
+        hit = [st for st in self.state.values() if isinstance(st, dict) and str(st.get("msg_id")) == str(reply_to)] \
+            if reply_to else []
+        if hit:
+            tickets = set(hit[-1].get("tickets", []))
         sym = self.broker_symbol(cmd.symbol) if cmd.symbol else None
         poss = [p for p in (mt5.positions_get() or []) if p.magic == self.cfg["MAGIC"]]
         ords = [o for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]]
@@ -647,6 +762,7 @@ class Trader:
             return [], []
         return poss, ords
 
+    @locked
     def handle_command(self, cmd, reply_to=None):
         log.info("Command: %s (reply_to=%s)", cmd, reply_to)
         if self.dry:
@@ -679,6 +795,7 @@ class Trader:
         })
 
     # ---------------- waiting signals (150 pips rule) ----------------
+    @locked
     def check_waiting(self):
         """WAITING signals: price paas aaye to MT5 mein pending order lagao."""
         if not self.waiting or not mt5 or not self.connected:
@@ -725,6 +842,11 @@ class Trader:
                 log.info("%s: price now %.0f pips away, placing order.", w["label"], dist)
                 self.open_signal(sig, w["msg_id"], w.get("lot"), w["label"], from_waiting=True)
                 if (self.register.get(w["label"]) or {}).get("status") == "FAIL":
+                    w["tries"] = int(w.get("tries", 0)) + 1
+                    if w["tries"] >= MAX_TRIES:                 # baar baar mana: ruk jao, user ko batao
+                        self._reg(w["label"], "FAIL", note=f"gave up after {MAX_TRIES} tries: "
+                                                           f"{getattr(self, 'last_fail', '') or 'MT5 rejected'}")
+                        continue
                     w["retry_after"] = time.time() + 60          # MT5 ne mana kiya: signal mat khoyo, 1 min baad dobara
                     self._reg(w["label"], "WAITING", note=f"retry: {getattr(self, 'last_fail', '') or 'MT5 rejected'}")
                     keep.append(w)
@@ -741,6 +863,7 @@ class Trader:
         except Exception:
             return None
 
+    @locked
     def cancel_waiting(self, label):
         self.waiting = [w for w in self.waiting if w["label"] != label]
         self._save_waiting()
@@ -748,12 +871,16 @@ class Trader:
         self._reg(label, "CANCELLED", note="cancelled manually")
 
     # ---------------- trade miss ----------------
+    @locked
     def check_missed(self):
         """Price entry ke 10 pips paas aaya, order laga nahi, phir TP1 tak chala gaya = trade miss.
         Aise signal ke sab pending orders cancel kar do."""
         if self.dry or not mt5 or not self.connected:
             return
-        orders = {o.ticket: o for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]}
+        poss, ords = self._live_lists()
+        if poss is None:
+            return
+        orders = {o.ticket: o for o in ords if o.magic == self.cfg["MAGIC"]}
         if not orders:
             return
         changed = False
@@ -790,11 +917,11 @@ class Trader:
             self._save()
 
     # ---------------- breakeven ----------------
+    @locked
     def check_breakeven(self, be_pips, pip_sizes=None):
         """Trade X pips profit mein chala jaye to SL entry (breakeven) par le aao. Sirf ek dafa."""
         if self.dry or not mt5 or not self.connected or not be_pips:
             return
-        from signal_parser import pip_size
         for p in (mt5.positions_get() or []):
             if p.magic != self.cfg["MAGIC"]:
                 continue
@@ -831,6 +958,7 @@ class Trader:
                 (o.ticket in tk or (o.comment or "").startswith(pref))]
         return poss, ords
 
+    @locked
     def followup(self, label, action, text=""):
         """Channel ne signal number ke saath likha: INVALID / EXIT_BE / BE."""
         st_now = str((self.register.get(label) or {}).get("status", ""))
@@ -917,6 +1045,7 @@ class Trader:
         self._reg(label, r.get("status") or "WAITING", note=f"channel updated SL to {new_sl}")
         log.warning("%s: channel updated SL -> %s", label, new_sl)
 
+    @locked
     def keep_only(self, channel, nums):
         """Channel: 'sirf #63, #64, #65 valid, baaqi sab invalid' -> us channel ke baaqi WAITING + pending cancel."""
         nums = {str(n) for n in nums}
@@ -930,6 +1059,7 @@ class Trader:
                 n += 1
         return n
 
+    @locked
     def cancel_channel_pending(self, channel):
         """Channel ne bina number 'delete all limits' kaha: us channel ke sab WAITING + pending hatao."""
         labels = {w["label"] for w in self.waiting if str(w.get("label", "")).startswith(channel + "-")}
@@ -940,6 +1070,7 @@ class Trader:
                 self.followup(lb, "INVALID", "delete all limits")
         return len(labels)
 
+    @locked
     def close_label(self, label):
         """Web/app se: ek signal ka trade, pending ya waiting band."""
         self.waiting = [w for w in self.waiting if w.get("label") != label]
@@ -954,6 +1085,7 @@ class Trader:
         log.warning("%s closed manually: %d trade(s), %d pending.", label, len(poss), len(ords))
         return f"{label}: {len(poss)} trade(s) + {len(ords)} pending closed"
 
+    @locked
     def close_all_bot(self):
         n = len(self.waiting)
         for w in self.waiting:
@@ -984,6 +1116,7 @@ class Trader:
         wd, t = now.weekday(), (now.hour, now.minute)
         return (wd == 4 and t >= fri) or wd in (5, 6) or (wd == 0 and t < mon)
 
+    @locked
     def check_weekend(self):
         """Friday close par ek dafa: bot ke sab pending orders + WAITING delete (channels bhi yahi kehte hain).
         Chalu trades nahi chhede jaate. Weekend mein aaye naye signals Monday ke liye WAITING mein rehte hain."""
@@ -997,7 +1130,7 @@ class Trader:
         if self.counters.get("_weekend_clean") == key:
             return
         self.counters["_weekend_clean"] = key
-        json.dump(self.counters, open(COUNT_FILE, "w"))
+        save_json(COUNT_FILE, self.counters)
         for w in self.waiting:
             self._reg(w.get("label"), "FRIDAY CLEAN", note="weekend: limit delete")
         n = len(self.waiting)
@@ -1019,16 +1152,20 @@ class Trader:
                     m, n, self._rule("monday_open_utc", "02:00"))
 
     # ---------------- results (setup accuracy ke liye) ----------------
+    @locked
     def check_far_pending(self):
         """Pending order laga tha, market phir door chala gaya (150+ pips): order delete, signal wapas WAITING.
         Market dobara 100 pips (place_within_pips) ke andar aaye to order phir lagega."""
         far = float(self._rule("unplace_beyond_pips", 0) or 0)
         if not far or self.dry or not (mt5 and self.connected):
             return
-        orders = {o.ticket: o for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]}
+        poss, ords = self._live_lists()
+        if poss is None:
+            return
+        orders = {o.ticket: o for o in ords if o.magic == self.cfg["MAGIC"]}
         if not orders:
             return
-        live_p = {p.identifier for p in (mt5.positions_get() or [])}
+        live_p = {p.identifier for p in poss}
         changed = False
         for key, st in self.state.items():
             if not isinstance(st, dict) or st.get("done") or not st.get("sig"):
@@ -1058,15 +1195,19 @@ class Trader:
             self._save()
             self._save_waiting()
 
+    @locked
     def check_layer_tp(self):
         """Layers: koi ek layer TP par band ho gayi (market sirf pehli line chhu kar TP gaya) to baaqi
         pending layers foran delete. Har 5 second."""
         if self.dry or not (mt5 and self.connected):
             return
-        orders = {o.ticket: o for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]}
+        poss, ords = self._live_lists()
+        if poss is None:
+            return
+        orders = {o.ticket: o for o in ords if o.magic == self.cfg["MAGIC"]}
         if not orders:
             return
-        live_p = {p.identifier for p in (mt5.positions_get() or [])}
+        live_p = {p.identifier for p in poss}
         for st in self.state.values():
             if not isinstance(st, dict) or st.get("done") or len(st.get("tickets", [])) < 2:
                 continue
@@ -1084,6 +1225,7 @@ class Trader:
             self._save()
             log.warning("%s: a layer hit TP, %d remaining pending layer(s) deleted.", st.get("label"), len(left))
 
+    @locked
     def check_results(self):
         """PENDING -> OPEN jab fill ho, aur trade band hone par TP / SL / BE result register mein."""
         if self.dry or not (mt5 and self.connected):
@@ -1091,8 +1233,11 @@ class Trader:
         if time.time() - getattr(self, "_res_t", 0) < 30:
             return
         self._res_t = time.time()
-        live_p = {p.identifier for p in (mt5.positions_get() or [])} | {p.ticket for p in (mt5.positions_get() or [])}
-        live_o = {o.ticket for o in (mt5.orders_get() or [])}
+        poss, ords = self._live_lists()
+        if poss is None:
+            return                     # MT5 ne jawab nahi diya: "sab band ho gaye" mat samjho (double order ka khatra)
+        live_p = {p.identifier for p in poss} | {p.ticket for p in poss}
+        live_o = {o.ticket for o in ords}
         changed = False
         for st in self.state.values():
             if not isinstance(st, dict) or st.get("done") or not st.get("label"):
@@ -1127,10 +1272,12 @@ class Trader:
                 self.register[lb] = r
                 self._reg(lb, f"CLOSED {res}", note=f"P/L {pnl:+.2f}")
                 log.info("%s: trade closed, result %s (%+.2f)", lb, res, pnl)
-            elif status == "PENDING" and st.get("sig") and not any(mt5.history_orders_get(ticket=t) for t in tk):
+            elif status == "PENDING" and st.get("sig") and (
+                    (st.get("login") and self.login and st["login"] != self.login)
+                    or (not st.get("login") and not any(mt5.history_orders_get(ticket=t) for t in tk))):
                 # Order is account mein kabhi tha hi nahi (demo -> cent switch): signal dobara WAITING mein
                 self.waiting.append({"label": lb, "msg_id": st.get("msg_id"), "lot": st.get("lot"),
-                                     "symbol": st["symbol"], "sig": st["sig"], "created": time.strftime("%Y-%m-%d %H:%M")})
+                                     "symbol": self.broker_symbol(st["symbol"]) or st["symbol"], "sig": st["sig"], "created": time.strftime("%Y-%m-%d %H:%M")})
                 self._save_waiting()
                 self._reg(lb, "WAITING", note="MT5 account changed, order will be placed again")
                 log.warning("%s: pending order belongs to another MT5 account, will be placed again here.", lb)
@@ -1142,6 +1289,7 @@ class Trader:
             self._save()
 
     # ---------------- GUI helpers ----------------
+    @locked
     def today_trades(self):
         """Aaj ke trades: MT5 history (asal) + is session ke DRY RUN / fail entries."""
         rows = []
