@@ -23,11 +23,17 @@ assert r["status"] == "SL", r
 # Ek bar mein SL + TP: SL (ihtiyaat)
 r = paper.simulate(p, bars((3690, 3689), (3700, 3670)), T0)
 assert r["status"] == "SL", r
-# TP1 pehle, entry nahi: MISSED
-r = paper.simulate(p, bars((3694, 3690), (3696, 3691), (3690, 3680)), T0)
+# Entry ke paas aya (10 pips), fill nahi, phir TP1: MISSED
+r = paper.simulate(p, bars((3694, 3690), (3696, 3691), (3690, 3680)), T0, near=1.0)
 assert r["status"] == "MISSED", r
+# Signal ke waqt price TP1 se upar, entry ke paas kabhi nahi aya: MISSED nahi, intezar
+r = paper.simulate(p, bars((3720, 3710), (3715, 3700)), T0, near=1.0)
+assert r["status"] == "WAITING", r
+# Price TP1 se upar tha, phir neeche aa kar entry fill, phir TP
+r = paper.simulate(p, bars((3720, 3700), (3700, 3689), (3696, 3690)), T0, near=1.0)
+assert r["status"] == "TP", r
 # Entry se pehle channel ne INVALID kaha
-r = paper.simulate(p, bars((3694, 3690), (3694, 3691), (3690, 3680)), T0, cancel_ts=T0 + 120)
+r = paper.simulate(p, bars((3694, 3691), (3694, 3691), (3690, 3680)), T0, cancel_ts=T0 + 120)
 assert r["status"] == "CANCELLED", r
 # Abhi khuli
 r = paper.simulate(p, bars((3690, 3689), (3692, 3688)), T0)

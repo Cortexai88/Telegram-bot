@@ -21,6 +21,7 @@ IGNORE = ("DUPLICATE", "UPDATED", "SKIP")
 # Channel / rule ne limit hata di: entry se pehle ho to paper order bhi cancel
 CANCEL_STATUS = ("INVALID", "FRIDAY CLEAN", "CANCELLED")
 EXPIRE_DAYS = 7
+PAPER_V = 2          # hisaab ka tareeqa badle to purane final nateeje dobara banao
 
 
 def _ts(s):
@@ -58,16 +59,19 @@ def plan(r):
     return {"side": side, "entry": round(entry, 2), "sl": float(sl), "tp": float(tp)}
 
 
-def simulate(p, bars, start_ts, cancel_ts=None, now=None):
+def simulate(p, bars, start_ts, cancel_ts=None, now=None, near=0.0):
     """Bars (time order, dicts/rows with time/high/low/close) par ek trade chalao.
 
     Returns dict: status (WAITING/OPEN/TP/SL/MISSED/CANCELLED/EXPIRED), entry_ts, exit_ts, exit.
     Ek hi bar mein SL aur TP dono: SL maana (ihtiyaat). Entry wali bar mein sirf SL check.
+    MISSED sirf tab: price entry ke 'near' (price mein) tak aya, fill nahi hua, phir TP1 (bot ka miss rule).
+    Signal ke waqt price pehle hi TP1 se aage ho to ye miss nahi, order intezar karta hai.
     """
     now = now or time.time()
     buy = p["side"] == "BUY"
     e, sl, tp = p["entry"], p["sl"], p["tp"]
     entry_ts = None
+    came_near = False
     last = None
     for b in bars:
         t, hi, lo = int(b["time"]), float(b["high"]), float(b["low"])
@@ -84,8 +88,10 @@ def simulate(p, bars, start_ts, cancel_ts=None, now=None):
                 if (buy and lo <= sl) or (not buy and hi >= sl):
                     return {"status": "SL", "entry_ts": t, "exit_ts": t, "exit": sl}
                 continue
-            if (buy and hi >= tp) or (not buy and lo <= tp):
+            if came_near and ((buy and hi >= tp) or (not buy and lo <= tp)):
                 return {"status": "MISSED", "exit_ts": t}
+            if (buy and lo <= e + near) or (not buy and hi >= e - near):
+                came_near = True
             continue
         if (buy and lo <= sl) or (not buy and hi >= sl):
             return {"status": "SL", "entry_ts": entry_ts, "exit_ts": t, "exit": sl}
@@ -116,9 +122,12 @@ class PaperBook:
         if self._off is None:
             try:
                 tick = mt5.symbol_info_tick(sym)
-                self._off = int(round((tick.time - time.time()) / 3600.0)) * 3600 if tick and tick.time else 0
+                off = int(round((tick.time - time.time()) / 3600.0)) * 3600 if tick and tick.time else 0
             except Exception:
-                self._off = 0
+                off = 0
+            if off < 0:              # market band (weekend): purana tick, baad mein dobara dekho
+                return 0
+            self._off = off
         return self._off
 
     def update(self, force=False):
@@ -135,7 +144,7 @@ class PaperBook:
             if not isinstance(r, dict) or not r.get("channel") or lb.startswith("TEST"):
                 continue
             old = self.book.get(lb)
-            if old and old.get("status") in FINAL:
+            if old and old.get("status") in FINAL and old.get("v") == PAPER_V:
                 continue
             if str(r.get("status", "")) in IGNORE:
                 if old:
@@ -165,11 +174,15 @@ class PaperBook:
                 continue
             bars = [{"time": int(b["time"]) - off, "high": b["high"], "low": b["low"], "close": b["close"]}
                     for b in bars]
-            res = simulate(p, bars, start, cancel)
+            pip = t._pip(sym)
+            miss = (t._rule("miss_pips_by_channel", {}) or {}).get(r.get("channel") or "") \
+                if hasattr(t, "_rule") else None
+            if not miss:
+                miss = t._rule("miss_near_pips", 10) if hasattr(t, "_rule") else 10
+            res = simulate(p, bars, start, cancel, near=float(miss or 10) * pip)
             lot = r.get("lot_total") or self.lot_for(r.get("channel")) or 0.01
             row = {"label": lb, "channel": r.get("channel"), "num": r.get("num"), "symbol": sym,
-                   "created": r.get("created"), "start_ts": start, "lot": lot, **p, **res}
-            pip = t._pip(sym)
+                   "created": r.get("created"), "start_ts": start, "lot": lot, "v": PAPER_V, **p, **res}
             if res.get("exit") is not None and res.get("entry_ts"):
                 diff = (res["exit"] - p["entry"]) if p["side"] == "BUY" else (p["entry"] - res["exit"])
                 row["pips"] = round(diff / pip, 1)
