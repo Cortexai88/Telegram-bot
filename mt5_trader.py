@@ -288,6 +288,8 @@ class Trader:
         if note:
             r["note"] = note
         r["updated"] = time.strftime("%Y-%m-%d %H:%M")
+        r["updated_ts"] = int(time.time())
+        r.setdefault("created_ts", int(time.time()))
         self.register[label] = r
         if status in self.ALERT and not label.startswith("TEST"):
             num = f" #{r['num']}" if r.get("num") else ""
@@ -532,6 +534,8 @@ class Trader:
         if meta.get("risky") and 0 < factor < 1:
             total = max(0.01, round(total * factor, 2))
             log.info("%s: channel ne RISKY kaha, lot %s (x%s).", label, total, factor)
+        if label in self.register:
+            self.register[label]["lot_total"] = total     # paper trade isi lot se (sab layers jama)
         lots = self._split(sym, total, len(tps))
         if len(lots) == 1 and len(tps) > 1:
             tps = [tps[0]]

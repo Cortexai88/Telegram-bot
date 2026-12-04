@@ -110,6 +110,15 @@ input{font:inherit;min-height:52px;padding:0 14px;border-radius:14px;border:1px 
 .res.on{display:block}
 .upd{display:none;margin-top:12px;padding:14px;border-radius:16px;background:#e8b84a14;border:1px solid #e8b84a44}
 .upd.on{display:flex;align-items:center;gap:12px}
+/* paper */
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 10px}
+.chips button{min-height:38px;border-radius:99px;font-size:13px;padding:0 14px;background:var(--card)}
+.chips button.on{background:#e8b84a22;border-color:var(--gold);color:var(--gold2)}
+.vs{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.vs .card .v{font-size:24px}
+.vs .card .d{white-space:normal}
+.pr{display:grid;grid-template-columns:1fr auto auto;gap:4px 12px;align-items:center}
+.pr .r{text-align:right;font-weight:800;font-variant-numeric:tabular-nums}
 /* log */
 pre{background:#07090c;border:1px solid var(--line);border-radius:var(--r);padding:12px;margin:0;font:12px/1.6 ui-monospace,Menlo,Consolas,monospace;
 color:#c9d1d9;white-space:pre-wrap;word-break:break-word;max-height:70vh;overflow:auto}
@@ -117,7 +126,7 @@ pre .e{color:var(--red)} pre .w{color:var(--amber)} pre .ok{color:var(--green)}
 /* bottom nav */
 nav{position:fixed;left:0;right:0;bottom:0;z-index:6;background:#0d1016f2;backdrop-filter:blur(12px);border-top:1px solid var(--line);
 padding:6px 8px calc(6px + var(--safe))}
-nav .wrap{display:grid;grid-template-columns:repeat(5,1fr);gap:4px;padding:0}
+nav .wrap{display:grid;grid-template-columns:repeat(6,1fr);gap:4px;padding:0}
 nav button{min-height:58px;border:0;background:transparent;color:var(--mute);border-radius:14px;display:flex;flex-direction:column;
 align-items:center;justify-content:center;gap:2px;font-size:11.5px;font-weight:700;padding:0}
 nav button b{font-size:20px;line-height:1}
@@ -191,6 +200,17 @@ nav button.on{color:var(--gold2);background:#e8b84a14}
       <div class="list" id="rules"></div>
     </section>
 
+    <!-- PAPER -->
+    <section id="s-paper">
+      <h2>Paper trading vs real</h2>
+      <div class="note" style="margin:-4px 2px 12px">Paper = one trade per signal: all layer lots added together, entry at the zone's first line, TP = TP1, SL = channel SL (no breakeven), from MT5 price history. Real = what the bot actually did with layers.</div>
+      <div class="chips" id="pper"></div>
+      <div class="chips" id="pch"></div>
+      <div class="vs" id="psum"></div>
+      <h2>Per signal</h2>
+      <div class="list" id="plist"></div>
+    </section>
+
     <!-- CONTROL -->
     <section id="s-control">
       <h2>Bot</h2>
@@ -230,6 +250,7 @@ nav button.on{color:var(--gold2);background:#e8b84a14}
   <nav><div class="wrap">
     <button data-tab="home" class="on"><b>⌂</b>Home</button>
     <button data-tab="signals"><b>◎</b>Signals</button>
+    <button data-tab="paper"><b>◑</b>Paper</button>
     <button data-tab="setups"><b>★</b>Setups</button>
     <button data-tab="control"><b>⚙</b>Control</button>
     <button data-tab="log"><b>≡</b>Log</button>
@@ -355,8 +376,45 @@ async function load(){
     const lines = lg.trim().split('\n').slice(-200).reverse();
     $('log').innerHTML = lines.map(l => { const c = / (ERROR|CRITICAL) /.test(l)?'e':/ WARNING /.test(l)?'w':/(SIGNAL|Order OK|Connected|Bot running|chal raha|sync ON)/.test(l)?'ok':''; return `<span class="${c}">${esc(l.replace(/^\d{4}-\d\d-\d\d /,''))}</span>`; }).join('\n') || 'Log is empty.';
   } catch(e){ $('log').textContent = 'Could not load log: ' + e.message; }
+  renderPaper();
   checkLatest();
 }
+let pPer = 'today', pCh = 'ALL';
+const money = v => v == null ? '—' : (v >= 0 ? '+' : '') + Number(v).toFixed(2);
+const pcol = v => v > 0 ? 'var(--green)' : v < 0 ? 'var(--red)' : 'var(--ink)';
+function renderPaper(){
+  const P = (cur && cur.paper) || null;
+  const per = [['today','Today'],['week','This week'],['month','This month'],['all','All']];
+  const chs = [['ALL','All'],['DFC','DFC'],['ECLASS','E Class']];
+  $('pper').innerHTML = per.map(([k,n]) => `<button class="${k===pPer?'on':''}" data-pper="${k}">${n}</button>`).join('');
+  $('pch').innerHTML = chs.map(([k,n]) => `<button class="${k===pCh?'on':''}" data-pch="${k}">${n}</button>`).join('');
+  if (!P){ $('psum').innerHTML = ''; $('plist').innerHTML = '<div class="empty">Paper results appear after the app update.</div>'; return; }
+  const s = ((P.summary || {})[pPer] || {})[pCh] || {signals:0,tp:0,sl:0,open:0,no_trade:0,pips:0,money:0,real_pnl:0,real_tp:0,real_sl:0,win:null};
+  $('psum').innerHTML =
+      `<div class="card"><div class="k">Paper P/L</div><div class="v" style="color:${pcol(s.money)}">${money(s.money)}</div><div class="d">${(s.pips>=0?'+':'')}${Math.round(s.pips)} pips · ${s.tp} TP / ${s.sl} SL${s.win!=null?' · win '+s.win+'%':''}</div></div>`
+    + `<div class="card"><div class="k">Real P/L (layers)</div><div class="v" style="color:${pcol(s.real_pnl)}">${money(s.real_pnl)}</div><div class="d">${s.real_tp} TP / ${s.real_sl} SL · closed trades</div></div>`
+    + `<div class="card" style="grid-column:1/-1"><div class="pr"><span class="d">Signals</span><span></span><span class="r">${s.signals}</span>
+        <span class="d">Paper trades filled</span><span></span><span class="r">${s.tp + s.sl + s.open}${s.open ? ' ('+s.open+' open)' : ''}</span>
+        <span class="d">Not filled / missed / cancelled</span><span></span><span class="r">${s.no_trade}</span></div></div>`;
+  const today = new Date(Date.now() + 5*3600000);
+  const d0 = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
+  if (pPer === 'week') d0.setUTCDate(d0.getUTCDate() - ((d0.getUTCDay() + 6) % 7));
+  if (pPer === 'month') d0.setUTCDate(1);
+  const since = pPer === 'all' ? '' : d0.toISOString().slice(0,10);
+  const rows = (P.rows || []).filter(r => r.day >= since && (pCh === 'ALL' || r.channel === pCh));
+  const rc = v => v === 'TP' ? 'var(--green)' : (v === 'SL' || v === 'FAIL') ? 'var(--red)' : (v === 'OPEN' || v === 'BE') ? 'var(--blue)' : 'var(--mute)';
+  $('plist').innerHTML = rows.length ? rows.slice(0, 150).map(r => `<div class="t"><div class="h"><span class="lb">${chIcon(r.label)}${esc(sigName(r.label))}</span><span class="side ${esc(r.side)}">${esc(r.side)}</span>
+      <span class="st" style="color:${rc(r.paper)}">Paper ${esc(r.paper)}</span></div>
+      <div class="nums"><div><span>Entry (1st line)</span><b>${esc(num(r.entry))}</b></div><div><span>SL</span><b style="color:var(--red)">${esc(num(r.sl))}</b></div><div><span>TP1</span><b style="color:var(--green)">${esc(num(r.tp))}</b></div></div>
+      <div class="nums"><div><span>Paper pips</span><b style="color:${rc(r.paper)}">${r.pips == null ? '—' : (r.pips>=0?'+':'') + Math.round(r.pips)}</b></div><div><span>Paper P/L</span><b style="color:${rc(r.paper)}">${money(r.money)}</b></div><div><span>Real (layers)</span><b style="color:${rc(r.real)}">${esc(r.real || '—')} ${r.real_pnl != null ? money(r.real_pnl) : ''}</b></div></div>
+      <div class="meta"><span>${esc(r.created || '')}</span><span>Lot ${esc(num(r.lot))}</span></div></div>`).join('')
+    : '<div class="empty">No signals in this period.</div>';
+}
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-pper]'), b = e.target.closest('[data-pch]');
+  if (a){ pPer = a.dataset.pper; renderPaper(); }
+  if (b){ pCh = b.dataset.pch; renderPaper(); }
+});
 async function checkLatest(){
   if (!latest){
     try { const r = await fetch(`https://api.github.com/repos/${APP_REPO}/releases/latest`); if (r.ok) latest = (await r.json()).tag_name; } catch(e){}

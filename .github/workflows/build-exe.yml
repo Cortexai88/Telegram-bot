@@ -59,7 +59,7 @@ jobs:
 
       - name: Parser test
         if: steps.ver.outputs.exists == 'false'
-        run: python test_parser.py
+        run: python test_parser.py && python test_paper.py
 
       - name: Build exe
         if: steps.ver.outputs.exists == 'false'

@@ -279,6 +279,8 @@ class BotEngine:
         self.trader = Trader(cfg)
         self.trader.rules = self.app.rules
         self.trader.news = self.app.news
+        from paper import PaperBook
+        self.paper = PaperBook(self.trader, lambda ch: self.channel_lot(ch) or float(env("FIXED_LOT", "0.01") or 0.01))
         self.tg_status = "Connecting to Telegram..."
         self.client = TelegramClient("tg_session", int(env("TG_API_ID")), env("TG_API_HASH"))
         await self._qr_login()
@@ -461,6 +463,10 @@ class BotEngine:
                     await ex(None, self.trader.check_layer_tp)
                     await ex(None, self.trader.check_far_pending)
                     await ex(None, self.trader.check_results)
+                    try:
+                        await ex(None, self.paper.update)          # paper trades (sirf hisaab)
+                    except Exception:
+                        log.exception("Paper trading check failed")
                     if rr.rules.get("cancel_if_tp1_before_entry", True):
                         await ex(None, self.trader.check_missed)
                     be = float(rr.rules.get("breakeven_after_pips") or 0)
@@ -653,10 +659,13 @@ class App:
         self.b_setups = ctk.CTkButton(btns, text="★  Setups", width=110, height=38, corner_radius=10,
                                       font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
                                       border_width=1, border_color=BORDER, command=self.setups_dialog)
+        self.b_paper = ctk.CTkButton(btns, text="◎  Paper", width=100, height=38, corner_radius=10,
+                                     font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
+                                     border_width=1, border_color=BORDER, command=self.paper_dialog)
         self.b_rules = ctk.CTkButton(btns, text="☰  Rules", width=100, height=38, corner_radius=10,
                                      font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
                                      border_width=1, border_color=BORDER, command=self.rules_dialog)
-        for b in (self.b_upd, self.b_rules, self.b_setups, self.b_set, self.b_stop, self.b_start):
+        for b in (self.b_upd, self.b_rules, self.b_paper, self.b_setups, self.b_set, self.b_stop, self.b_start):
             b.pack(side="right", padx=(8, 0))
         self.mode = ctk.CTkLabel(btns, text="", font=F(11, "bold"), corner_radius=12, height=26,
                                  text_color="#111", fg_color=AMBER, width=110)
@@ -857,6 +866,108 @@ class App:
             for j, (v, col) in enumerate(vals):
                 ctk.CTkLabel(box, text=str(v), font=F(12, "bold" if j in (0, 1) else "normal"),
                              text_color=col).grid(row=i, column=j, pady=3, sticky="w")
+
+    def _paper_data(self):
+        import paper
+        p = getattr(self.engine, "paper", None)
+        book = p.book if p else paper.load_book()
+        t = self.engine.trader
+        reg = getattr(t, "register", None) if t else None
+        if reg is None:
+            try:
+                import json
+                reg = json.load(open("signals_register.json"))
+            except (OSError, ValueError):
+                reg = {}
+        off = self.rules.rules.get("day_start_utc_offset")
+        off = float(5 if off is None else off)
+        rows = paper.rows(dict(book), dict(reg), off)
+        return rows, paper.summary(rows, off), paper._day(time.time(), off)
+
+    def paper_dialog(self):
+        import paper
+        p = getattr(self.engine, "paper", None)
+        if p:
+            threading.Thread(target=lambda: p.update(force=True), daemon=True).start()
+        d = ctk.CTkToplevel(self.root)
+        d.title("Paper trading")
+        d.geometry("980x620")
+        d.configure(fg_color=BG)
+        d.transient(self.root)
+        ctk.CTkLabel(d, text="Paper trading vs real", font=F(18, "bold"), text_color=TEXT).pack(
+            anchor="w", padx=20, pady=(16, 2))
+        ctk.CTkLabel(d, text="Paper = one trade per signal: all layer lots added together, entry at the zone's first line, "
+                             "TP = TP1, SL = channel SL (no breakeven). Calculated from MT5 price history. "
+                             "Real = what the bot actually did (layers).",
+                     font=F(11), text_color=MUTED, wraplength=930, justify="left").pack(anchor="w", padx=20, pady=(0, 8))
+        bar = ctk.CTkFrame(d, fg_color="transparent")
+        bar.pack(fill="x", padx=16)
+        per = ctk.StringVar(value="Today")
+        chan = ctk.StringVar(value="All")
+        labels = dict((b, a) for a, b in paper.PERIODS)
+        cards = ctk.CTkFrame(d, fg_color="transparent")
+        cards.pack(fill="x", padx=16, pady=(10, 6))
+        box = ctk.CTkScrollableFrame(d, fg_color=CARD, corner_radius=12)
+        box.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+
+        def money(v):
+            return "-" if v is None else f"{v:+.2f}"
+
+        def draw(*_):
+            rows, summ, today = self._paper_data()
+            key = labels.get(per.get(), "today")
+            ch = {"All": "ALL", "DFC": "DFC", "E Class": "ECLASS"}.get(chan.get(), "ALL")
+            s = (summ.get(key) or {}).get(ch) or {}
+            for w in cards.winfo_children():
+                w.destroy()
+            items = [
+                ("Signals", s.get("signals", 0), TEXT, f"{s.get('no_trade', 0)} not filled / missed / cancelled"),
+                ("Paper TP / SL", f"{s.get('tp', 0)} / {s.get('sl', 0)}", TEXT,
+                 (f"win {s['win']}%" if s.get("win") is not None else "win -")
+                 + (f" · {s.get('open')} open" if s.get("open") else "")),
+                ("Paper pips", f"{s.get('pips', 0):+.0f}", GREEN_H if s.get("pips", 0) >= 0 else RED_H, "TP1 trades"),
+                ("Paper P/L", money(s.get("money", 0)), GREEN_H if s.get("money", 0) >= 0 else RED_H, "one trade, total lot"),
+                ("Real P/L", money(s.get("real_pnl", 0)), GREEN_H if s.get("real_pnl", 0) >= 0 else RED_H,
+                 f"layers · {s.get('real_tp', 0)} TP / {s.get('real_sl', 0)} SL"),
+            ]
+            for i, (t, v, c, sub) in enumerate(items):
+                cards.grid_columnconfigure(i, weight=1, uniform="p")
+                f = ctk.CTkFrame(cards, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
+                f.grid(row=0, column=i, sticky="nsew", padx=4)
+                ctk.CTkLabel(f, text=t, font=F(11), text_color=MUTED).pack(anchor="w", padx=12, pady=(8, 0))
+                ctk.CTkLabel(f, text=str(v), font=F(18, "bold"), text_color=c).pack(anchor="w", padx=12)
+                ctk.CTkLabel(f, text=sub, font=F(10), text_color=MUTED).pack(anchor="w", padx=12, pady=(0, 8))
+            for w in box.winfo_children():
+                w.destroy()
+            since = str(paper.period_start(key, today))
+            shown = [r for r in rows if r["day"] >= since and (ch == "ALL" or r.get("channel") == ch)]
+            hd = [("Signal", 95), ("Day", 85), ("Side", 50), ("Lot", 50), ("Entry", 75), ("SL", 75), ("TP1", 75),
+                  ("Paper", 85), ("Pips", 60), ("Paper P/L", 85), ("Real", 110), ("Real P/L", 85)]
+            for j, (h, w) in enumerate(hd):
+                box.grid_columnconfigure(j, minsize=w)
+                ctk.CTkLabel(box, text=h, font=F(11, "bold"), text_color=MUTED).grid(row=0, column=j, pady=(6, 8), sticky="w")
+            if not shown:
+                ctk.CTkLabel(box, text="No signals in this period.", font=F(12), text_color=MUTED).grid(
+                    row=1, column=0, columnspan=len(hd), pady=20)
+            for i, r in enumerate(shown[:300], 1):
+                pc = GREEN_H if r["paper"] == "TP" else RED_H if r["paper"] == "SL" else BLUE if r["paper"] == "OPEN" else MUTED
+                rr = str(r.get("real") or "-")
+                rc = GREEN_H if rr == "TP" else RED_H if rr in ("SL", "FAIL") else BLUE if rr == "BE" else MUTED
+                num = f" #{r['num']}" if r.get("num") else ""
+                vals = [(r["label"] + num, BLUE), (r["day"][5:], MUTED), (r["side"], GREEN_H if r["side"] == "BUY" else RED_H),
+                        (r.get("lot") or "-", TEXT), (r.get("entry"), TEXT), (r.get("sl"), RED_H), (r.get("tp"), GREEN_H),
+                        (r["paper"], pc), ("-" if r.get("pips") is None else f"{r['pips']:+.0f}", pc),
+                        (money(r.get("money")), pc), (rr, rc), (money(r.get("real_pnl")), rc)]
+                for j, (v, c) in enumerate(vals):
+                    ctk.CTkLabel(box, text=str(v), font=F(12, "bold" if j in (0, 7) else "normal"),
+                                 text_color=c).grid(row=i, column=j, pady=2, sticky="w")
+
+        ctk.CTkSegmentedButton(bar, values=[b for _, b in paper.PERIODS], variable=per, command=draw).pack(side="left")
+        ctk.CTkSegmentedButton(bar, values=["All", "DFC", "E Class"], variable=chan, command=draw).pack(side="left", padx=12)
+        ctk.CTkButton(bar, text="⟳ Refresh", width=90, height=30, corner_radius=10, fg_color=CARD2, hover_color=BORDER,
+                      command=draw).pack(side="right")
+        draw()
+        d.after(4000, lambda: d.winfo_exists() and draw())
 
     def rules_dialog(self):
         d = ctk.CTkToplevel(self.root)

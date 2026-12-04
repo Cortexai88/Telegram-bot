@@ -180,7 +180,17 @@ class CloudSync:
             "algo_off": (not t.algo_ok()) if t else None,
             "alerts": list(__import__("alerts").RECENT[-10:]),
             "rules_text": a.rules.summary(),
+            "paper": self._paper(),
         }
+
+    def _paper(self):
+        """Paper trading (zone first line -> TP1, ek trade) + asal nateeja, web dashboard ke liye."""
+        try:
+            rows, summ, _ = self.app._paper_data()
+            return {"summary": summ, "rows": rows[:400]}
+        except Exception as e:
+            log.debug("paper data: %s", e)
+            return None
 
     def _setups(self):
         from setups import setup_stats
