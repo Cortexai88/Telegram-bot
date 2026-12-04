@@ -951,7 +951,7 @@ class App:
             pool.submit(p.update, True)
         d = ctk.CTkToplevel(self.root)
         d.title("Paper trading")
-        d.geometry("980x620")
+        d.geometry("1060x660")
         d.configure(fg_color=BG)
         d.transient(self.root)
         ctk.CTkLabel(d, text="Paper trading vs real", font=F(18, "bold"), text_color=TEXT).pack(
@@ -964,9 +964,11 @@ class App:
         bar.pack(fill="x", padx=16)
         per = ctk.StringVar(value="Today")
         chan = ctk.StringVar(value="All")
-        labels = dict((b, a) for a, b in paper.PERIODS)
+        labels = dict((b, a) for a, b, _ in paper.PERIODS)
         cards = ctk.CTkFrame(d, fg_color="transparent")
-        cards.pack(fill="x", padx=16, pady=(10, 6))
+        cards.pack(fill="x", padx=16, pady=(10, 4))
+        split = ctk.CTkLabel(d, text="", font=F(12, "bold"), text_color=TEXT, anchor="w")
+        split.pack(fill="x", padx=22, pady=(0, 6))
         box = ctk.CTkScrollableFrame(d, fg_color=CARD, corner_radius=12)
         box.pack(fill="both", expand=True, padx=16, pady=(0, 16))
 
@@ -997,6 +999,17 @@ class App:
                 ctk.CTkLabel(f, text=t, font=F(11), text_color=MUTED).pack(anchor="w", padx=12, pady=(8, 0))
                 ctk.CTkLabel(f, text=str(v), font=F(18, "bold"), text_color=c).pack(anchor="w", padx=12)
                 ctk.CTkLabel(f, text=sub, font=F(10), text_color=MUTED).pack(anchor="w", padx=12, pady=(0, 8))
+            per_ch = summ.get(key) or {}
+            parts = []
+            for code, name in (("DFC", "DFC"), ("ECLASS", "E Class")):
+                x = per_ch.get(code)
+                if x:
+                    parts.append(f"{name}: paper {x['money']:+.2f} ({x['tp']} TP / {x['sl']} SL"
+                                 + (f", win {x['win']}%" if x.get("win") is not None else "")
+                                 + f")  ·  real {x['real_pnl']:+.2f}")
+                else:
+                    parts.append(f"{name}: no signals")
+            split.configure(text="      |      ".join(parts))
             for w in box.winfo_children():
                 w.destroy()
             since = str(paper.period_start(key, today))
@@ -1022,7 +1035,7 @@ class App:
                     ctk.CTkLabel(box, text=str(v), font=F(12, "bold" if j in (0, 7) else "normal"),
                                  text_color=c).grid(row=i, column=j, pady=2, sticky="w")
 
-        ctk.CTkSegmentedButton(bar, values=[b for _, b in paper.PERIODS], variable=per, command=draw).pack(side="left")
+        ctk.CTkSegmentedButton(bar, values=[b for _, b, _ in paper.PERIODS], variable=per, command=draw).pack(side="left")
         ctk.CTkSegmentedButton(bar, values=["All", "DFC", "E Class"], variable=chan, command=draw).pack(side="left", padx=12)
         ctk.CTkButton(bar, text="⟳ Refresh", width=90, height=30, corner_radius=10, fg_color=CARD2, hover_color=BORDER,
                       command=draw).pack(side="right")
