@@ -68,7 +68,7 @@ from telethon import TelegramClient, events
 import alerts
 import re
 from signal_parser import parse, Signal, resolve, signal_number, followup_action, detect_setup, is_risky, is_complete, \
-    valid_only, followup_numbers
+    valid_only, followup_numbers, delete_all
 from setups import setup_stats
 from mt5_trader import Trader, MT5NotReady
 from rules import Rules
@@ -388,9 +388,7 @@ class BotEngine:
                         for lb in lbs:
                             self.trader.followup(lb, act, text)
                         return
-                    if not num and len(text) < 250 and re.search(
-                            r"(DELETE|REMOVE|CANCEL)\s+ALL\s+(THE\s+)?(PENDING\s+)?(LIMITS?|ORDERS?|SIGNALS?)|"
-                            r"ALL\s+(PREVIOUS\s+|OLD\s+)?SIGNALS?\s+(ARE\s+)?INVALID", text.upper()):
+                    if not num and delete_all(text):
                         n = self.trader.cancel_channel_pending(chan)
                         log.warning("%s said delete all limits: %d signal(s) removed.", chan, n)
                         return
@@ -399,6 +397,8 @@ class BotEngine:
                         return
                 if isinstance(result, Signal):
                     resolve(result, rules.pip_sizes(), rules.zone_entry(), rules.tp_from())
+                    if result.be_pips and chan not in rules.signal_be_channels():
+                        result.be_pips = None    # is channel ke liye app ka apna BE (rules.json) chalega
                     log.info("%sSIGNAL: %s %s %s entry=%s SL=%s TP=%s", "[old] " if backfill else "", result.side,
                              result.order_kind, result.symbol, result.entry, result.sl, result.tps)
                     ok, why = rules.check(result, text)
@@ -417,7 +417,7 @@ class BotEngine:
                              f" #{num}" if num else "", f" [{setup}]" if setup else "")
                     self.trader.open_signal(result, msg_id, lot=self.channel_lot(chan) or rules.lot_for(result.symbol), label=label, meta=meta,
                                             since_ts=when.timestamp() if (backfill and when) else None)
-                elif result and not backfill:
+                elif result and not backfill and not num:
                     for cmd in result:
                         self.trader.handle_command(cmd, reply_to)
                 elif not backfill:

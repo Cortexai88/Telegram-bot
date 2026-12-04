@@ -58,6 +58,7 @@ DEFAULT_RULES = {
     "layers_by_channel": {},      # e.g. {"ECLASS": 4, "DFC": 4}
     "layer_tp": "each",           # each = har layer ka TP uski entry se; common = sab ka ek TP
     "tp_from": "entry",           # TP pips kahan se: entry / zone_end (channel jaisa, zone ki door wali edge)
+    "signal_be_channels": ["ECLASS"],   # in channels ka signal mein likha BE ("SL to Breakeven: 80 Pips") use ho
     "max_zone_pips": 200,         # is se bara zone = signal mein typo, skip + alert
     "day_start_utc_offset": 5,    # "aaj" kab se: Pakistan time (UTC+5) ki aadhi raat          # channel history se setup-wise TP/SL/BE (accuracy ke liye)
 }
@@ -181,6 +182,10 @@ class Rules:
                                  "are followed automatically."),
         ]
         return [{"rule": k, "text": v} for k, v in out]
+
+    def signal_be_channels(self):
+        v = self.rules.get("signal_be_channels")
+        return [str(x).upper() for x in v] if isinstance(v, list) else ["ECLASS"]
 
     def tp_from(self):
         return str(self.rules.get("tp_from") or "entry").lower()
