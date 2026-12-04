@@ -84,6 +84,9 @@ class Trader:
         json.dump(self.waiting, open(WAIT_FILE, "w"), indent=2)
 
     def broker_symbol(self, sym):
+        import re as _re
+        sym = _re.sub(r"^(XAUUSD|XAGUSD|[A-Z]{6})(M|C|\.A|\.|\+)$", r"\1", str(sym), flags=_re.I) \
+            if len(str(sym)) > 6 else sym           # purane account ka suffix hatao (XAUUSDc -> XAUUSD)
         base = self.cfg["SYMBOL_MAP"].get(sym, sym)
         suf = self.cfg["SYMBOL_SUFFIX"]
         if suf.upper() == base.upper():          # Settings mein suffix ki jagah poora symbol likh diya
@@ -101,8 +104,10 @@ class Trader:
                                 base + suf, c)
                     self._sym_warned = True
                 return c
-        log.error("Symbol %s not found at broker (tried: %s). Check SYMBOL_SUFFIX / SYMBOL_MAP.",
-                  base, ", ".join(cands))
+        if time.time() - getattr(self, "_sym_err_t", 0) > 600:      # log spam nahi, 10 min mein ek dafa
+            self._sym_err_t = time.time()
+            log.error("Symbol %s not found at broker (tried: %s). Check SYMBOL_SUFFIX / SYMBOL_MAP.",
+                      base, ", ".join(cands))
         return None
         return sym
 

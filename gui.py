@@ -166,7 +166,8 @@ class BotEngine:
                 log.warning("Bot did not stop cleanly, restarting the whole app...")
                 self.app.root.after(0, relaunch_app)
                 return
-            self.app.root.after(0, self.start)
+            log.info("Starting the bot again...")
+            self.start()               # seedha (Tk after() background thread se kabhi chalta hi nahi tha)
         threading.Thread(target=wait_then_start, daemon=True).start()
 
     def _thread_main(self):
