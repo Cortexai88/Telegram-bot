@@ -57,6 +57,19 @@ class Trader:
                  info.login, info.balance, info.currency, info.server)
         if info.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
             log.warning("!!! THIS IS A REAL ACCOUNT. Test on demo first. !!!")
+        self._fix_waiting_symbols()
+
+    def _fix_waiting_symbols(self):
+        """Account badla (demo / cent / standard): saved WAITING signals ka symbol is account ka bana do."""
+        changed = 0
+        for w in self.waiting:
+            bs = self.broker_symbol(w.get("symbol") or (w.get("sig") or {}).get("symbol") or "XAUUSD")
+            if bs and bs != w.get("symbol"):
+                w["symbol"] = bs
+                changed += 1
+        if changed:
+            self._save_waiting()
+            log.info("%d waiting signal(s) switched to this account's symbol.", changed)
 
     # ---------------- helpers ----------------
     def _save(self):
@@ -85,8 +98,9 @@ class Trader:
 
     def broker_symbol(self, sym):
         import re as _re
-        sym = _re.sub(r"^(XAUUSD|XAGUSD|[A-Z]{6})(M|C|\.A|\.|\+)$", r"\1", str(sym), flags=_re.I) \
-            if len(str(sym)) > 6 else sym           # purane account ka suffix hatao (XAUUSDc -> XAUUSD)
+        mm = _re.match(r"^([A-Za-z]{6})(.{1,4})$", str(sym))
+        if mm:                                    # purane account ka suffix hatao (XAUUSDc / XAUUSD.pro -> XAUUSD)
+            sym = mm.group(1).upper()
         base = self.cfg["SYMBOL_MAP"].get(sym, sym)
         suf = self.cfg["SYMBOL_SUFFIX"]
         if suf.upper() == base.upper():          # Settings mein suffix ki jagah poora symbol likh diya
@@ -97,11 +111,16 @@ class Trader:
         for c in (base + suf, base, base + "m", base + "c", base + ".", base + "+", base + ".a"):
             if c not in cands:
                 cands.append(c)
+        try:                                       # koi bhi aur suffix: broker ki list mein dhoondo (XAUUSD.pro, XAUUSDr...)
+            more = sorted((x.name for x in (mt5.symbols_get(f"*{base}*") or [])
+                           if x.name.upper().startswith(base.upper())), key=len)
+        except Exception:
+            more = []
+        cands += [c for c in more if c not in cands]
         for c in cands:
             if mt5.symbol_select(c, True):
                 if c != base + suf and not getattr(self, "_sym_warned", False):
-                    log.warning("Symbol %s not found, using %s. Fix Settings > Symbol suffix.",
-                                base + suf, c)
+                    log.info("This account uses symbol %s (instead of %s).", c, base + suf)
                     self._sym_warned = True
                 return c
         if time.time() - getattr(self, "_sym_err_t", 0) > 600:      # log spam nahi, 10 min mein ek dafa
