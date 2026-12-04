@@ -4,7 +4,6 @@ Status cards, aaj ke trades, log, Start / Stop / Settings.
 """
 import asyncio
 import datetime as dt
-import json
 import logging
 import os
 import queue
@@ -12,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 if "--swaptest" in sys.argv:
     # CI check: update wali exe-badli sach mein hoti hai ya nahi
@@ -70,11 +70,12 @@ import re
 from signal_parser import parse, Signal, resolve, signal_number, followup_action, detect_setup, is_risky, is_complete, \
     valid_only, followup_numbers
 from setups import setup_stats
-from mt5_trader import Trader
+from mt5_trader import Trader, MT5NotReady
 from rules import Rules
 import updater
 from cloudsync import CloudSync
 from news import News
+from storage import load_json, save_json
 from version import VERSION
 
 # ---------- Theme ----------
@@ -121,6 +122,22 @@ class BotEngine:
         self.running = False
         self.tg_status = "Off"
         self.channel_names = "-"
+        self.started_at = 0.0
+        # Channel messages EK EK kar ke, aane ki tarteeb mein (signal pehle, phir uska "#36 invalid").
+        self.msg_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="msg")
+        self.check_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="checks")
+
+    def status_text(self):
+        """Telegram ka asal haal (client andar se reconnect kar raha ho to 'Connected' mat dikhao)."""
+        st = self.tg_status
+        c = self.client
+        if st == "Connected" and c is not None:
+            try:
+                if not c.is_connected():
+                    return "Reconnecting to Telegram..."
+            except Exception:
+                pass
+        return st
 
     # GUI thread se jawab mangwane ke liye (phone, OTP, channel chunna)
     def ask_gui(self, fn):
@@ -134,8 +151,11 @@ class BotEngine:
                 box["v"] = fn()
             finally:
                 done.set()
-        self.app.root.after(0, run)
-        done.wait()
+        self.app.ui(run)
+        while not done.wait(1):
+            if not self.running:               # Stop / Restart dabaya: popup ka intezar mat karo
+                self.tg_status = prev_status
+                raise SystemExit("Stopped while waiting for Telegram login.")
         self.tg_status = prev_status
         if box.get("v") in (None, ""):
             raise SystemExit("Login cancelled.")
@@ -145,6 +165,7 @@ class BotEngine:
         if self.running or (self.thread and self.thread.is_alive()):
             return
         self.running = True
+        self.started_at = time.time()
         self.thread = threading.Thread(target=self._thread_main, daemon=True)
         self.thread.start()
 
@@ -164,7 +185,7 @@ class BotEngine:
             if self.thread and self.thread.is_alive():
                 # Purana Telegram thread band nahi hua (session lock): poori app dobara kholo
                 log.warning("Bot did not stop cleanly, restarting the whole app...")
-                self.app.root.after(0, relaunch_app)
+                relaunch_app()            # kisi bhi thread se chal jata hai (GUI ka intezar nahi)
                 return
             log.info("Starting the bot again...")
             self.start()               # seedha (Tk after() background thread se kabhi chalta hi nahi tha)
@@ -179,17 +200,23 @@ class BotEngine:
                 try:
                     self.loop.run_until_complete(self._run())
                 except SystemExit as e:
-                    log.error("Stopped: %s", e)
-                    self.running = False
-                    self.app.root.after(0, lambda m=str(e): self.app.info("Bot stopped", m))
+                    if self.running:
+                        log.error("Stopped: %s", e)
+                        self.running = False
+                        self.app.ui(lambda m=str(e): self.app.info("Bot stopped", m))
+                except MT5NotReady as e:      # MT5 abhi khula / logged in nahi: bot chalta rahe, dobara try
+                    self.tg_status = "Waiting for MT5..."
+                    log.warning("%s Retrying in 30 seconds.", e)
+                    alerts.alert(f"MT5 not ready: {e}", key="mt5notready", every=1800)
                 except Exception:
                     log.exception("Error, retrying in 30 seconds")
                 finally:
-                    self.tg_status = "Off"
+                    if self.tg_status != "Waiting for MT5...":
+                        self.tg_status = "Off"
                     if self.running and not getattr(self, "tg_down_since", None):
                         self.tg_down_since = time.time()
                     self._cleanup()
-                if self.running:
+                if self.running and self.tg_status != "Waiting for MT5...":
                     log.info("Telegram connection lost, reconnecting in 30 seconds...")
                 for _ in range(RETRY_SECONDS):  # ruk kar dobara (agar Stop nahi dabaya)
                     if not self.running:
@@ -203,6 +230,7 @@ class BotEngine:
                 pass
             self.loop.close()
             self.loop = None
+            self.tg_status = "Off"
             log.info("Bot stopped.")
 
     def _cleanup(self):
@@ -247,7 +275,7 @@ class BotEngine:
         try:
             qr = await self.client.qr_login()
             while self.running:
-                self.app.root.after(0, lambda u=qr.url: self.app.show_qr(u))
+                self.app.ui(lambda u=qr.url: self.app.show_qr(u))
                 try:
                     await qr.wait(timeout=5)
                     log.info("Telegram login OK (QR).")
@@ -264,7 +292,7 @@ class BotEngine:
                     log.info("Telegram login OK (QR + password).")
                     break
         finally:
-            self.app.root.after(0, self.app.close_qr)
+            self.app.ui(self.app.close_qr)
         if self.app.qr_choice == "cancel":
             raise SystemExit("Login cancelled.")
         self.tg_status = "Connecting to Telegram..."
@@ -276,12 +304,22 @@ class BotEngine:
             raise SystemExit("First enter Telegram API ID and API Hash in Settings.")
         cfg = load_cfg()
         self.tg_status = "Connecting to MT5..."
-        self.trader = Trader(cfg)
-        self.trader.rules = self.app.rules
-        self.trader.news = self.app.news
+        if self.trader:
+            self.trader.shutdown()
+        self.trader = None
+        trader = await asyncio.get_running_loop().run_in_executor(self.check_pool, Trader, cfg)
+        trader.rules = self.app.rules
+        trader.news = self.app.news
+        self.trader = trader
+        from paper import PaperBook
+        self.paper = PaperBook(trader, lambda ch: self.channel_lot(ch) or float(env("FIXED_LOT", "0.01") or 0.01))
+        if not self.running:                   # MT5 se jurte waqt Stop dabaya
+            return
         self.tg_status = "Connecting to Telegram..."
         self.client = TelegramClient("tg_session", int(env("TG_API_ID")), env("TG_API_HASH"))
         await self._qr_login()
+        if not self.running:
+            return
         await self.client.start(
             phone=lambda: self.ask_gui(lambda: self.app.ask_text(
                 "Telegram login", "Your Telegram phone number\n(with country code, e.g. +923001234567)")),
@@ -399,7 +437,7 @@ class BotEngine:
                 title = ""
             reply_to = event.reply_to_msg_id if event.is_reply else None
             await asyncio.get_running_loop().run_in_executor(
-                None, process, text, event.id, title, reply_to, event.date, False)
+                self.msg_pool, process, text, event.id, title, reply_to, event.date, False)
 
         @self.client.on(events.MessageEdited(chats=chats))
         async def on_edit(event):
@@ -414,7 +452,7 @@ class BotEngine:
             except Exception:
                 title = ""
             await asyncio.get_running_loop().run_in_executor(
-                None, process, text, f"{event.id}e{int(time.time())}", title, None, event.date, False)
+                self.msg_pool, process, text, f"{event.id}e{int(time.time())}", title, None, event.date, False)
 
         async def backfill(since):
             """App band thi ya baad mein start hui: aaj ke channel messages purani tarteeb se chalao.
@@ -436,7 +474,7 @@ class BotEngine:
                 log.info("Checking %d earlier message(s) since %s UTC for untriggered signals...", len(new),
                          since.strftime("%Y-%m-%d %H:%M"))
             for d, mid, nm, text in new:
-                await asyncio.get_running_loop().run_in_executor(None, process, text, mid, nm, None, d, True)
+                await asyncio.get_running_loop().run_in_executor(self.msg_pool, process, text, mid, nm, None, d, True)
             if new:
                 log.info("Earlier messages done.")
         def day_start():
@@ -453,19 +491,26 @@ class BotEngine:
                 await asyncio.sleep(5)
                 rr = self.app.rules
                 try:
-                    ex = asyncio.get_running_loop().run_in_executor
-                    await ex(None, self.app.news.refresh)
-                    await ex(None, self.trader.check_weekend)
-                    await ex(None, self.trader.check_news)
-                    await ex(None, self.trader.check_waiting)
-                    await ex(None, self.trader.check_layer_tp)
-                    await ex(None, self.trader.check_far_pending)
-                    await ex(None, self.trader.check_results)
+                    lp = asyncio.get_running_loop()
+                    ex = lambda fn, *a: lp.run_in_executor(self.check_pool, fn, *a)
+                    await ex(self.app.news.refresh)
+                    if not await ex(self.trader.ensure_connected):
+                        continue                 # MT5 gaya hua hai: koi faisla mat karo, reconnect ka intezar
+                    await ex(self.trader.check_weekend)
+                    await ex(self.trader.check_news)
+                    await ex(self.trader.check_waiting)
+                    await ex(self.trader.check_layer_tp)
+                    await ex(self.trader.check_far_pending)
+                    await ex(self.trader.check_results)
+                    try:
+                        await ex(self.paper.update)          # paper trades (sirf hisaab)
+                    except Exception:
+                        log.exception("Paper trading check failed")
                     if rr.rules.get("cancel_if_tp1_before_entry", True):
-                        await ex(None, self.trader.check_missed)
+                        await ex(self.trader.check_missed)
                     be = float(rr.rules.get("breakeven_after_pips") or 0)
                     if be > 0:
-                        await ex(None, self.trader.check_breakeven, be, rr.pip_sizes())
+                        await ex(self.trader.check_breakeven, be, rr.pip_sizes())
                 except Exception:
                     log.exception("Error in trade-miss / breakeven check")
                     alerts.alert("Error in MT5 checks (see app log). Check the VPS.", key="checkerr")
@@ -532,17 +577,12 @@ SEEN_FILE = "seen_msgs.json"
 
 
 def load_seen():
-    try:
-        return set(json.load(open(SEEN_FILE)))
-    except (OSError, ValueError):
-        return set()
+    data = load_json(SEEN_FILE, [])
+    return set(data) if isinstance(data, list) else set()
 
 
 def save_seen(seen):
-    try:
-        json.dump(sorted(seen)[-3000:], open(SEEN_FILE, "w"))
-    except OSError:
-        pass
+    save_json(SEEN_FILE, sorted(seen)[-3000:])
 
 DEFAULTS = {"DRY_RUN": "true", "REQUIRE_SL": "true", "FIXED_LOT": "0.01", "RISK_PERCENT": "0", "MAX_TPS": "3"}
 
@@ -602,6 +642,7 @@ class App:
         self.root.geometry("1000x680")
         self.root.minsize(880, 600)
         self.logq = queue.Queue()
+        self.uiq = queue.Queue()        # dusre threads se GUI kaam (Tk sirf apne thread se theek chalta hai)
         logging.getLogger().addHandler(QueueLog(self.logq))
         self.engine = BotEngine(self)
         self.rules = Rules()
@@ -615,7 +656,9 @@ class App:
         self._build()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(300, self.refresh)
+        self.root.after(100, self._pump_ui)
         self.root.after(3000, self.bg_checks)
+        threading.Thread(target=self._rows_worker, daemon=True).start()
         self.sync = CloudSync(self, bot.BASE_DIR)
         self.sync.start()
         # Settings poori hon to window khulte hi bot khud start (PC/VPS restart ke baad kaam aata hai)
@@ -653,10 +696,13 @@ class App:
         self.b_setups = ctk.CTkButton(btns, text="★  Setups", width=110, height=38, corner_radius=10,
                                       font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
                                       border_width=1, border_color=BORDER, command=self.setups_dialog)
+        self.b_paper = ctk.CTkButton(btns, text="◎  Paper", width=100, height=38, corner_radius=10,
+                                     font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
+                                     border_width=1, border_color=BORDER, command=self.paper_dialog)
         self.b_rules = ctk.CTkButton(btns, text="☰  Rules", width=100, height=38, corner_radius=10,
                                      font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
                                      border_width=1, border_color=BORDER, command=self.rules_dialog)
-        for b in (self.b_upd, self.b_rules, self.b_setups, self.b_set, self.b_stop, self.b_start):
+        for b in (self.b_upd, self.b_rules, self.b_paper, self.b_setups, self.b_set, self.b_stop, self.b_start):
             b.pack(side="right", padx=(8, 0))
         self.mode = ctk.CTkLabel(btns, text="", font=F(11, "bold"), corner_radius=12, height=26,
                                  text_color="#111", fg_color=AMBER, width=110)
@@ -702,11 +748,42 @@ class App:
         tb.tag_config("ok", foreground=GREEN_H)
         self.logbox.configure(state="disabled")
 
+    # ---------- thread-safe GUI calls ----------
+    def ui(self, fn):
+        """Kisi bhi thread se: fn GUI thread par chalao. (root.after dusre thread se kabhi kabhi chalta hi nahi tha:
+        remote Restart ke baad bot band reh jata tha, login popup nahi khulta tha.)"""
+        self.uiq.put(fn)
+
+    def _pump_ui(self):
+        try:
+            while True:
+                fn = self.uiq.get_nowait()
+                self.root.after(0, fn)       # GUI thread se after(): hamesha chalta hai, aur popup baaqi ko nahi rokta
+        except queue.Empty:
+            pass
+        self.root.after(100, self._pump_ui)
+
+    def _rows_worker(self):
+        """Trades ki list background mein (MT5 se poochna GUI ko atkata tha). GUI aur web dono yahi list dikhate hain."""
+        while True:
+            t = self.engine.trader
+            try:
+                self.last_rows = t.today_trades() if t else []
+            except Exception as ex:
+                log.debug("today_trades failed: %s", ex)
+            try:
+                if time.time() - getattr(self, "_setup_t", 0) > 30:
+                    self._setup_t = time.time()
+                    self._setup_cache = self._setups()
+            except Exception:
+                self._setup_cache = []
+            time.sleep(2)
+
     # ---------- periodic refresh ----------
     def refresh(self):
         self._drain_log()
         e, t = self.engine, self.engine.trader
-        tg = e.tg_status
+        tg = e.status_text()
         if tg == "Connected":
             self.c_tg.set("Connected", GREEN, "Listening for signals")
         elif tg == "Off":
@@ -716,6 +793,10 @@ class App:
 
         if t and t.connected:
             self.c_mt5.set("Connected", GREEN, t.account_text)
+        elif t and not t.dry and e.running:
+            self.c_mt5.set("Reconnecting…", AMBER, t.account_text)
+        elif e.running and tg == "Waiting for MT5...":
+            self.c_mt5.set("Waiting…", AMBER, "Open MT5 and log in")
         elif t and t.dry:
             self.c_mt5.set("Test mode", AMBER, "DRY RUN: without MT5")
         else:
@@ -750,20 +831,7 @@ class App:
 
         if self.update_info and self.b_upd.cget("state") != "disabled":
             self.b_upd.configure(text=f"⟳  v{self.update_info[0]}", fg_color=BLUE, hover_color="#58a6ff")
-        rows = []
-        if t:
-            try:
-                rows = t.today_trades()
-            except Exception:
-                rows = []
-        self.last_rows = rows
-        if not getattr(self, "_setup_t", 0) or time.time() - self._setup_t > 30:
-            self._setup_t = time.time()
-            try:
-                self._setup_cache = self._setups()
-            except Exception:
-                self._setup_cache = []
-        self._render_rows(rows)
+        self._render_rows(list(self.last_rows or []))
         self.root.after(1500, self.refresh)
 
     def _drain_log(self):
@@ -858,6 +926,109 @@ class App:
                 ctk.CTkLabel(box, text=str(v), font=F(12, "bold" if j in (0, 1) else "normal"),
                              text_color=col).grid(row=i, column=j, pady=3, sticky="w")
 
+    def _paper_data(self):
+        import paper
+        p = getattr(self.engine, "paper", None)
+        book = p.book if p else paper.load_book()
+        t = self.engine.trader
+        reg = getattr(t, "register", None) if t else None
+        if reg is None:
+            try:
+                import json
+                reg = json.load(open("signals_register.json"))
+            except (OSError, ValueError):
+                reg = {}
+        off = self.rules.rules.get("day_start_utc_offset")
+        off = float(5 if off is None else off)
+        rows = paper.rows(dict(book), dict(reg), off)
+        return rows, paper.summary(rows, off), paper._day(time.time(), off)
+
+    def paper_dialog(self):
+        import paper
+        p = getattr(self.engine, "paper", None)
+        pool = getattr(self.engine, "check_pool", None)
+        if p and pool:                      # MT5 calls sirf MT5 wale thread par
+            pool.submit(p.update, True)
+        d = ctk.CTkToplevel(self.root)
+        d.title("Paper trading")
+        d.geometry("980x620")
+        d.configure(fg_color=BG)
+        d.transient(self.root)
+        ctk.CTkLabel(d, text="Paper trading vs real", font=F(18, "bold"), text_color=TEXT).pack(
+            anchor="w", padx=20, pady=(16, 2))
+        ctk.CTkLabel(d, text="Paper = one trade per signal: all layer lots added together, entry at the zone's first line, "
+                             "TP = TP1, SL = channel SL (no breakeven). Calculated from MT5 price history. "
+                             "Real = what the bot actually did (layers).",
+                     font=F(11), text_color=MUTED, wraplength=930, justify="left").pack(anchor="w", padx=20, pady=(0, 8))
+        bar = ctk.CTkFrame(d, fg_color="transparent")
+        bar.pack(fill="x", padx=16)
+        per = ctk.StringVar(value="Today")
+        chan = ctk.StringVar(value="All")
+        labels = dict((b, a) for a, b in paper.PERIODS)
+        cards = ctk.CTkFrame(d, fg_color="transparent")
+        cards.pack(fill="x", padx=16, pady=(10, 6))
+        box = ctk.CTkScrollableFrame(d, fg_color=CARD, corner_radius=12)
+        box.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+
+        def money(v):
+            return "-" if v is None else f"{v:+.2f}"
+
+        def draw(*_):
+            rows, summ, today = self._paper_data()
+            key = labels.get(per.get(), "today")
+            ch = {"All": "ALL", "DFC": "DFC", "E Class": "ECLASS"}.get(chan.get(), "ALL")
+            s = (summ.get(key) or {}).get(ch) or {}
+            for w in cards.winfo_children():
+                w.destroy()
+            items = [
+                ("Signals", s.get("signals", 0), TEXT, f"{s.get('no_trade', 0)} not filled / missed / cancelled"),
+                ("Paper TP / SL", f"{s.get('tp', 0)} / {s.get('sl', 0)}", TEXT,
+                 (f"win {s['win']}%" if s.get("win") is not None else "win -")
+                 + (f" · {s.get('open')} open" if s.get("open") else "")),
+                ("Paper pips", f"{s.get('pips', 0):+.0f}", GREEN_H if s.get("pips", 0) >= 0 else RED_H, "TP1 trades"),
+                ("Paper P/L", money(s.get("money", 0)), GREEN_H if s.get("money", 0) >= 0 else RED_H, "one trade, total lot"),
+                ("Real P/L", money(s.get("real_pnl", 0)), GREEN_H if s.get("real_pnl", 0) >= 0 else RED_H,
+                 f"layers · {s.get('real_tp', 0)} TP / {s.get('real_sl', 0)} SL"),
+            ]
+            for i, (t, v, c, sub) in enumerate(items):
+                cards.grid_columnconfigure(i, weight=1, uniform="p")
+                f = ctk.CTkFrame(cards, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
+                f.grid(row=0, column=i, sticky="nsew", padx=4)
+                ctk.CTkLabel(f, text=t, font=F(11), text_color=MUTED).pack(anchor="w", padx=12, pady=(8, 0))
+                ctk.CTkLabel(f, text=str(v), font=F(18, "bold"), text_color=c).pack(anchor="w", padx=12)
+                ctk.CTkLabel(f, text=sub, font=F(10), text_color=MUTED).pack(anchor="w", padx=12, pady=(0, 8))
+            for w in box.winfo_children():
+                w.destroy()
+            since = str(paper.period_start(key, today))
+            shown = [r for r in rows if r["day"] >= since and (ch == "ALL" or r.get("channel") == ch)]
+            hd = [("Signal", 95), ("Day", 85), ("Side", 50), ("Lot", 50), ("Entry", 75), ("SL", 75), ("TP1", 75),
+                  ("Paper", 85), ("Pips", 60), ("Paper P/L", 85), ("Real", 110), ("Real P/L", 85)]
+            for j, (h, w) in enumerate(hd):
+                box.grid_columnconfigure(j, minsize=w)
+                ctk.CTkLabel(box, text=h, font=F(11, "bold"), text_color=MUTED).grid(row=0, column=j, pady=(6, 8), sticky="w")
+            if not shown:
+                ctk.CTkLabel(box, text="No signals in this period.", font=F(12), text_color=MUTED).grid(
+                    row=1, column=0, columnspan=len(hd), pady=20)
+            for i, r in enumerate(shown[:300], 1):
+                pc = GREEN_H if r["paper"] == "TP" else RED_H if r["paper"] == "SL" else BLUE if r["paper"] == "OPEN" else MUTED
+                rr = str(r.get("real") or "-")
+                rc = GREEN_H if rr == "TP" else RED_H if rr in ("SL", "FAIL") else BLUE if rr == "BE" else MUTED
+                num = f" #{r['num']}" if r.get("num") else ""
+                vals = [(r["label"] + num, BLUE), (r["day"][5:], MUTED), (r["side"], GREEN_H if r["side"] == "BUY" else RED_H),
+                        (r.get("lot") or "-", TEXT), (r.get("entry"), TEXT), (r.get("sl"), RED_H), (r.get("tp"), GREEN_H),
+                        (r["paper"], pc), ("-" if r.get("pips") is None else f"{r['pips']:+.0f}", pc),
+                        (money(r.get("money")), pc), (rr, rc), (money(r.get("real_pnl")), rc)]
+                for j, (v, c) in enumerate(vals):
+                    ctk.CTkLabel(box, text=str(v), font=F(12, "bold" if j in (0, 7) else "normal"),
+                                 text_color=c).grid(row=i, column=j, pady=2, sticky="w")
+
+        ctk.CTkSegmentedButton(bar, values=[b for _, b in paper.PERIODS], variable=per, command=draw).pack(side="left")
+        ctk.CTkSegmentedButton(bar, values=["All", "DFC", "E Class"], variable=chan, command=draw).pack(side="left", padx=12)
+        ctk.CTkButton(bar, text="⟳ Refresh", width=90, height=30, corner_radius=10, fg_color=CARD2, hover_color=BORDER,
+                      command=draw).pack(side="right")
+        draw()
+        d.after(4000, lambda: d.winfo_exists() and draw())
+
     def rules_dialog(self):
         d = ctk.CTkToplevel(self.root)
         d.title("Trading rules")
@@ -897,15 +1068,15 @@ class App:
                 info = updater.check()
             except Exception as e:
                 log.error("Update check failed: %s", e)
-                self.root.after(0, lambda m=str(e): self.info("Update", f"Update check failed: {m}"))
+                self.ui(lambda m=str(e): self.info("Update", f"Update check failed: {m}"))
                 return
             self.rules.refresh(force=True)
             if not info:
-                self.root.after(0, lambda: self.info(
+                self.ui(lambda: self.info(
                     "Update", f"You have the latest version (v{VERSION}).\nSignal rules refreshed too."))
                 return
             ver, url, notes = info
-            self.root.after(0, lambda: self._confirm_update(ver, url, notes))
+            self.ui(lambda: self._confirm_update(ver, url, notes))
         threading.Thread(target=work, daemon=True).start()
 
     def _confirm_update(self, ver, url, notes):
@@ -918,8 +1089,8 @@ class App:
 
         def work():
             try:
-                updater.download_and_restart(url, progress=lambda p: self.root.after(
-                    0, lambda p=p: self.b_upd.configure(text=f"{int(p * 100)}%")))
+                updater.download_and_restart(url, progress=lambda p: self.ui(
+                    lambda p=p: self.b_upd.configure(text=f"{int(p * 100)}%")))
             except Exception as e:
                 msg = (f"Update download failed: {e}\n\nOpen this link in a browser and download the exe "
                        f"manually:\nhttps://github.com/{updater.repo()}/releases/latest")
@@ -929,7 +1100,7 @@ class App:
                     self.b_upd.configure(text="⟳  Update", state="normal")
                     self.info("Update fail", m)
                     self.engine.start()          # update ke liye roka gaya bot wapas chalao
-                self.root.after(0, back)
+                self.ui(back)
         threading.Thread(target=work, daemon=True).start()
 
     # ---------- channels ----------
@@ -953,9 +1124,9 @@ class App:
             try:
                 dialogs = asyncio.run_coroutine_threadsafe(fetch(), e.loop).result(60)
             except Exception as ex:
-                self.root.after(0, lambda m=str(ex): self.info("Channels", f"Could not load channel list: {m}"))
+                self.ui(lambda m=str(ex): self.info("Channels", f"Could not load channel list: {m}"))
                 return
-            self.root.after(0, lambda: self._save_channels(dialogs))
+            self.ui(lambda: self._save_channels(dialogs))
         threading.Thread(target=work, daemon=True).start()
 
     def _save_channels(self, dialogs):
@@ -1152,11 +1323,16 @@ class App:
                 if name.startswith("LAYERS") and (x < 0 or x > 10 or x != int(x)):
                     err.configure(text="Layers must be a whole number from 1 to 10.")
                     return
+            changed = False
             for k, (v, typ) in vars_.items():
-                set_env(k, ("true" if v.get() else "false") if typ == "bool" else v.get().strip())
+                new = ("true" if v.get() else "false") if typ == "bool" else v.get().strip()
+                if new != env(k, DEFAULTS.get(k, "false" if typ == "bool" else "")):
+                    changed = True
+                set_env(k, new)
             d.destroy()
-            if self.engine.running:
-                self.info("Saved", "Press Stop, then Start to apply the new settings.")
+            if changed and self.engine.running:
+                log.info("Settings saved. Restarting the bot to apply them...")
+                self.engine.restart()          # naye settings foran lagu (pehle Stop/Start khud dabana parta tha)
 
         def open_env():
             if sys.platform == "win32":
@@ -1208,6 +1384,8 @@ class App:
 
     def run(self):
         self.root.mainloop()
+        logging.shutdown()
+        os._exit(0)          # koi atka hua background thread (MT5 / network) app ko khula na rakhe
 
 
 if __name__ == "__main__":

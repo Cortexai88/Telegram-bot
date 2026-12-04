@@ -8,6 +8,7 @@ import time
 import urllib.request
 
 from net import urlopen
+from storage import save_json
 
 log = logging.getLogger("news")
 URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
@@ -20,6 +21,7 @@ class News:
         self.events = []
         self.fetched = 0.0
         self.manual_until = 0.0          # mobile se "news pause"
+        self.ok_at = os.path.getmtime(CACHE) if os.path.exists(CACHE) else 0.0   # aakhri kamyab download
         if os.path.exists(CACHE):
             try:
                 self.events = self._parse(json.load(open(CACHE, encoding="utf-8")))
@@ -46,12 +48,18 @@ class News:
             req = urllib.request.Request(URL, headers={"User-Agent": "Mozilla/5.0 FxSignalBot"})
             raw = json.loads(urlopen(req, timeout=20).read())
             self.events = self._parse(raw)
-            json.dump(raw, open(CACHE, "w", encoding="utf-8"))
+            save_json(CACHE, raw)
+            self.ok_at = time.time()
             log.info("News calendar loaded: %d high-impact USD events this week.",
                      len([e for e in self.events if e["impact"] == "High" and e["country"] == "USD"]))
         except Exception as e:
             self.fetched = time.time() - REFRESH + 600      # 10 min baad dobara try
             log.warning("News calendar unavailable (%s). Using cached data.", e)
+            if time.time() - self.ok_at > 12 * 3600:
+                # Purani (pichle hafte ki) list se news protection chup chaap band ho jati: user ko batao
+                from alerts import alert
+                alert("News calendar could not be loaded for 12+ hours. News protection may not work: "
+                      "use 'News pause' on the web before big news.", key="newsdown", every=6 * 3600)
 
     def _relevant(self, currencies, impacts):
         return [e for e in self.events if e["country"] in currencies and e["impact"] in impacts]

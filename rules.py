@@ -12,6 +12,7 @@ import time
 import urllib.request
 
 from net import urlopen
+from storage import save_json
 
 from version import DEFAULT_REPO
 
@@ -99,7 +100,7 @@ class Rules:
                 data = json.load(resp)
             old = self.version
             self._apply(data, "cloud")
-            json.dump(data, open(CACHE, "w", encoding="utf-8"), indent=2)
+            save_json(CACHE, data, indent=2)
             if self.version != old:
                 log.info("New signal rules loaded (version %s)", self.version or "-")
         except Exception as e:
