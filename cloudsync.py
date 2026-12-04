@@ -22,7 +22,7 @@ from net import urlopen
 
 log = logging.getLogger("sync")
 INTERVAL = 20
-HEARTBEAT = 600
+HEARTBEAT = 120          # kuch na badle tab bhi har 2 minute status (web par "abhi zinda hai" dikhe)
 LOG_LINES = 3000
 # log mein galti se koi secret aa jaye to hata do
 _SECRET = re.compile(r"(github_pat_\w+|ghp_\w+|password\S*\s*[:=]\s*\S+)", re.I)
@@ -42,6 +42,7 @@ class CloudSync:
         self._warned = False
         self.owner = None
         self._last_problem = ""
+        self.kick = threading.Event()   # command ke baad foran status bhejo (20s ka intezar nahi)
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -107,7 +108,8 @@ class CloudSync:
                         self._last_problem = msg
             elif self.status != "Error":
                 self.status = "Off"
-            time.sleep(INTERVAL)
+            self.kick.wait(INTERVAL)
+            self.kick.clear()
 
     # ---------- GitHub contents API ----------
     def _api(self, method, url, tok, body=None):
@@ -162,10 +164,12 @@ class CloudSync:
             "updated": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "updated_utc": dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S"),
             "version": VERSION,
+            "heartbeat": HEARTBEAT,
             "dry_run": (os.getenv("DRY_RUN") or "true").lower() == "true",
-            "telegram": e.tg_status,
+            "telegram": e.status_text() if hasattr(e, "status_text") else e.tg_status,
             "channels": e.channel_names,
-            "mt5": (t.account_text if t and t.connected else "not connected"),
+            "mt5": (t.account_text if t and t.connected else
+                    ("not connected (reconnecting)" if t and e.running and not t.dry else "not connected")),
             "running": bool(e.running),
             "last_command": self.last_cmd,
             "rules_version": a.rules.version,
@@ -189,14 +193,20 @@ class CloudSync:
                            self.app.rules.rules.get("setup_history") or {})
 
     def push_all(self, repo, tok):
-        st = self._status()
+        t = self.app.engine.trader
+        lock = getattr(t, "lock", None)
+        if lock:                                  # register doosra thread badal raha ho to copy kharab na ho
+            with lock:
+                st = self._status()
+                reg = json.dumps(t.register, indent=1, default=str, ensure_ascii=False) if t.register else None
+        else:
+            st = self._status()
+            reg = json.dumps(t.register, indent=1, default=str, ensure_ascii=False) if t and getattr(t, "register", None) else None
         key = json.dumps({k: v for k, v in st.items() if not k.startswith("updated")}, default=str)
         self._put(repo, tok, "status.json", json.dumps(st, indent=1, default=str, ensure_ascii=False), key)
         self._put(repo, tok, f"logs/{dt.date.today().isoformat()}.log", self._log_today())
-        t = self.app.engine.trader
-        if t and getattr(t, "register", None):
-            self._put(repo, tok, "signals_register.json",
-                      json.dumps(t.register, indent=1, default=str, ensure_ascii=False))
+        if reg:
+            self._put(repo, tok, "signals_register.json", reg)
         for name, text in list(self.history.items()):
             safe = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_") or "channel"
             self._put(repo, tok, f"history/{safe}.txt", text)
@@ -230,30 +240,70 @@ class CloudSync:
         if age > 600:                      # 10 minute se purana command: mat chalao
             self.last_cmd = {"id": cid, "cmd": c.get("cmd"), "result": "old command, skipped"}
             return
-        res = self.run_command(str(c.get("cmd") or ""), c.get("value"))
+        was_running = bool(self.app.engine.running)
+        try:
+            res = self.run_command(str(c.get("cmd") or ""), c.get("value"))
+        except Exception as ex:
+            log.exception("Mobile command failed")
+            res = f"failed: {ex}"
         log.info("Mobile command: %s %s -> %s", c.get("cmd"), c.get("value", ""), res)
         self.last_cmd = {"id": cid, "cmd": c.get("cmd"), "value": c.get("value"), "result": res,
                          "time": dt.datetime.now().strftime("%H:%M:%S")}
+        if res not in ("already running",) and not str(res).startswith(("failed", "lot ")) \
+                and (c.get("cmd") in ("start", "stop", "restart") or was_running):
+            self._confirm(cid, str(c.get("cmd") or ""))
+        self.kick.set()
+
+    def _confirm(self, cid, cmd):
+        """Start / Stop / Restart ka ASAL natija (sirf 'Starting' nahi): bot sach mein chala ya ruka, web par dikhe."""
+        want = {"start": True, "restart": True, "dry_run": None, "lot": None, "stop": False}
+        if cmd not in want:
+            return
+        e = self.app.engine
+
+        def watch():
+            t0 = time.time()
+            if cmd in ("restart", "dry_run", "lot"):
+                time.sleep(5)                       # pehle purana band ho
+            while time.time() - t0 < 120:
+                st = e.status_text() if hasattr(e, "status_text") else e.tg_status
+                if want[cmd] is False and not e.running and st == "Off":
+                    res = "Stopped ✓"
+                    break
+                if want[cmd] is not False and e.running and st == "Connected" and e.started_at >= t0 - 1:
+                    res = "Running ✓"
+                    break
+                time.sleep(2)
+            else:
+                st = e.status_text() if hasattr(e, "status_text") else e.tg_status
+                res = f"not confirmed after 2 min (bot {'running' if e.running else 'stopped'}, Telegram: {st})"
+            if self.last_cmd.get("id") == cid:
+                self.last_cmd["result"] = f"{self.last_cmd.get('result')} → {res}"
+                self.last_cmd["time"] = dt.datetime.now().strftime("%H:%M:%S")
+            log.info("Mobile command %s: %s", cmd, res)
+            self.kick.set()
+        threading.Thread(target=watch, daemon=True).start()
 
     def run_command(self, cmd, value):
         a = self.app
         e = a.engine
         from bot import set_env
-        ui = lambda fn: a.root.after(0, fn)          # GUI thread par chalao
         if cmd == "start":
-            ui(e.start)
+            if e.running:
+                return "already running"
+            e.start()                        # thread-safe: seedha (GUI ka intezar nahi)
             return "Starting"
         if cmd == "stop":
-            ui(e.stop)
-            return "Stopped"
+            e.stop()
+            return "Stopping"
         if cmd == "restart":
-            ui(e.restart)
+            e.restart()
             return "Restarting"
         if cmd == "dry_run":
             on = str(value).lower() in ("1", "true", "on", "yes")
             set_env("DRY_RUN", "true" if on else "false")
             if e.running:
-                ui(e.restart)
+                e.restart()
             return "DRY RUN ON (test)" if on else "LIVE ON (asal orders)"
         if cmd == "lot":
             try:
@@ -264,7 +314,7 @@ class CloudSync:
                 return "lot must be between 0.01 and 5"
             set_env("FIXED_LOT", str(lot))
             if e.running:
-                ui(e.restart)
+                e.restart()
             return f"Lot {lot} set"
         if cmd == "test_trade":
             t = e.trader
@@ -309,14 +359,14 @@ class CloudSync:
                 return "already on the latest version"
             ver, url, _ = info
             log.warning("Web update: downloading v%s, app will restart.", ver)
-            ui(e.stop)
+            e.stop()
 
             def work():
                 try:
                     updater.download_and_restart(url)
                 except Exception as ex:
                     log.error("Web update fail: %s", ex)
-                    ui(e.start)
+                    e.start()
             threading.Thread(target=work, daemon=True).start()
             return f"Updating to v{ver}, app back in 1-2 minutes"
         return f"unknown command: {cmd}"

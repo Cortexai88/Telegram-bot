@@ -61,6 +61,10 @@ jobs:
         if: steps.ver.outputs.exists == 'false'
         run: python test_parser.py
 
+      - name: Symbol + reliability tests (fake MT5)
+        if: steps.ver.outputs.exists == 'false'
+        run: python test_symbols.py && python test_reliability.py
+
       - name: Build exe
         if: steps.ver.outputs.exists == 'false'
         run: >

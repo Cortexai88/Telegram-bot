@@ -1,0 +1,395 @@
+"""Reliability tests (fake MT5, koi asal order nahi). Chalayein: python test_reliability.py
+Har test ek asal masle se bana hai: MT5 ka connection jana, account badalna, file kharab hona,
+do signal ek saath aana, web se Restart, waghera."""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import types
+from types import SimpleNamespace as N
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+os.chdir(tempfile.mkdtemp(prefix="autopips-test-"))   # state files yahan banen, repo mein nahi
+
+import mt5_trader as m  # noqa: E402
+from signal_parser import Signal  # noqa: E402
+import storage  # noqa: E402
+
+
+class FakeMT5:
+    ACCOUNT_TRADE_MODE_DEMO = 0
+    TRADE_ACTION_DEAL, TRADE_ACTION_PENDING, TRADE_ACTION_SLTP, TRADE_ACTION_MODIFY, TRADE_ACTION_REMOVE = 1, 5, 6, 7, 8
+    ORDER_TYPE_BUY, ORDER_TYPE_SELL, ORDER_TYPE_BUY_LIMIT, ORDER_TYPE_SELL_LIMIT = 0, 1, 2, 3
+    ORDER_TYPE_BUY_STOP, ORDER_TYPE_SELL_STOP = 4, 5
+    ORDER_TIME_GTC, ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN = 0, 0, 1, 2
+    TRADE_RETCODE_DONE, TRADE_RETCODE_PLACED = 10009, 10008
+    POSITION_TYPE_BUY, POSITION_TYPE_SELL = 0, 1
+    DEAL_ENTRY_IN, DEAL_ENTRY_OUT = 0, 1
+    DEAL_REASON_SL, DEAL_REASON_TP = 4, 5
+    DEAL_TYPE_BUY, DEAL_TYPE_SELL = 0, 1
+    TIMEFRAME_M1 = 1
+
+    def __init__(self, symbols=("XAUUSD",), login=472885640, price=3660.0):
+        self.symbols, self.login, self.price = list(symbols), login, price
+        self.up = True                  # terminal zinda?
+        self.can_init = True
+        self.orders, self.positions = [], []
+        self.reject = False
+        self.sent = []
+        self.next_ticket = 1000
+        self._lock = threading.Lock()
+
+    # connection
+    def initialize(self, **kw):
+        if self.can_init:
+            self.up = True
+        return self.can_init
+
+    def shutdown(self):
+        pass
+
+    def last_error(self):
+        return (-10004, "No IPC connection")
+
+    def terminal_info(self):
+        return N(trade_allowed=True) if self.up else None
+
+    def account_info(self):
+        return N(login=self.login, trade_mode=0, balance=1000.0, currency="USD", server="Demo") if self.up else None
+
+    # symbols / prices
+    def symbol_select(self, c, on):
+        return self.up and c in self.symbols
+
+    def symbols_get(self, g):
+        return [N(name=n) for n in self.symbols if g.strip("*").upper() in n.upper()]
+
+    def symbol_info(self, c):
+        if not self.up or c not in self.symbols:
+            return None
+        return N(point=0.01, volume_step=0.01, volume_min=0.01, volume_max=100, filling_mode=1)
+
+    def symbol_info_tick(self, c):
+        if not self.up or c not in self.symbols:
+            return None
+        return N(ask=self.price + 0.1, bid=self.price)
+
+    def copy_rates_range(self, *a):
+        return []
+
+    def copy_rates_from_pos(self, *a):
+        return []
+
+    # trading
+    def orders_get(self):
+        return None if not self.up else tuple(self.orders)
+
+    def positions_get(self):
+        return None if not self.up else tuple(self.positions)
+
+    def history_deals_get(self, *a, **k):
+        return None if not self.up else ()
+
+    def history_orders_get(self, **k):
+        return None if not self.up else ()
+
+    def order_send(self, req):
+        time.sleep(0.01)                # asal MT5 jaisa thora waqt (race pakarne ke liye)
+        with self._lock:
+            self.sent.append(req)
+            if self.reject or not self.up:
+                return N(retcode=10019, comment="No money", order=0)
+            self.next_ticket += 1
+            t = self.next_ticket
+            if req["action"] == self.TRADE_ACTION_PENDING:
+                self.orders.append(N(ticket=t, magic=req["magic"], symbol=req["symbol"], comment=req["comment"],
+                                     price_open=req["price"], sl=req.get("sl"), tp=req.get("tp"), type=req["type"],
+                                     volume_current=req["volume"], time_setup=0, type_time=0))
+            elif req["action"] == self.TRADE_ACTION_REMOVE:
+                self.orders = [o for o in self.orders if o.ticket != req["order"]]
+            return N(retcode=self.TRADE_RETCODE_DONE, order=t, comment="done")
+
+
+class StubRules:
+    def __init__(self, **kw):
+        self.rules = {"weekend_rule": False, "news_protect": False}
+        self.rules.update(kw)
+
+    def pip_sizes(self):
+        return {"XAUUSD": 0.1}
+
+
+CFG = {"DRY_RUN": False, "MT5_PATH": "", "MT5_LOGIN": "", "MT5_PASSWORD": "", "MT5_SERVER": "",
+       "FIXED_LOT": 0.1, "RISK_PERCENT": 0, "MAX_TPS": 1, "REQUIRE_SL": True, "SYMBOL_SUFFIX": "",
+       "SYMBOL_MAP": {}, "SIGNAL_ALIASES": {}, "MAX_SPREAD_POINTS": 0, "MAX_ENTRY_DEVIATION": 0,
+       "FAR_ENTRY_ACTION": "PENDING", "SLIPPAGE_POINTS": 20, "MAGIC": 770011, "COMMAND_APPLIES_TO_ALL": False}
+
+
+def fresh(fake=None, **rules):
+    for f in os.listdir("."):
+        os.remove(f)
+    m.mt5 = fake or FakeMT5()
+    t = m.Trader(dict(CFG))
+    t.rules = StubRules(**rules)
+    return t
+
+
+def sell_limit(entry=3664.0, sl=3672.0, tp=3650.0, zone=None):
+    return Signal(symbol="XAUUSD", side="SELL", order_kind="LIMIT", entry=entry, entry_range=zone, sl=sl, tps=[tp])
+
+
+TESTS = []
+
+
+def test(fn):
+    TESTS.append(fn)
+    return fn
+
+
+@test
+def mt5_not_open_at_start_is_retryable():
+    """VPS restart: MT5 terminal abhi khula nahi. Pehle bot hamesha ke liye ruk jata tha (SystemExit)."""
+    f = FakeMT5()
+    f.can_init = False
+    m.mt5 = f
+    try:
+        m.Trader(dict(CFG))
+    except m.MT5NotReady:
+        return
+    except SystemExit:
+        raise AssertionError("MT5 not open must be retried, not stop the bot")
+    raise AssertionError("expected MT5NotReady")
+
+
+@test
+def mt5_drop_does_not_fake_close_or_double_place():
+    """MT5 connection ek pal ke liye gaya: orders_get() None. Pehle bot samajhta tha sab orders gayab ->
+    signal dobara WAITING -> wapas aane par DOUBLE order."""
+    f = FakeMT5()
+    t = fresh(f)
+    t.open_signal(sell_limit(), 11, label="DFC-001", meta={"channel": "DFC", "num": 1})
+    assert t.register["DFC-001"]["status"] == "PENDING"
+    f.up, f.can_init = False, False
+    t._res_t = 0
+    t.check_results()
+    t.check_missed()
+    t.check_far_pending()
+    t.check_layer_tp()
+    assert t.register["DFC-001"]["status"] == "PENDING", t.register["DFC-001"]
+    assert not t.waiting, t.waiting
+    assert not t.state["DFC-001"].get("done")
+    assert t.ensure_connected() is False and not t.connected
+    f.can_init = True
+    t._reconnect_t = 0
+    assert t.ensure_connected() is True and t.connected
+    assert len(f.orders) == 1
+
+
+@test
+def account_switch_requeues_pending():
+    """Demo -> cent account: purane account ka pending yahan nahi hai, signal dobara lagna chahiye."""
+    f = FakeMT5(symbols=("XAUUSD",))
+    t = fresh(f)
+    t.open_signal(sell_limit(), 12, label="DFC-002", meta={"channel": "DFC", "num": 2})
+    f.orders, f.symbols, f.login = [], ["XAUUSDc"], 253760386
+    assert t.ensure_connected()                  # naya account pakra
+    t._res_t = 0
+    t.check_results()
+    w = [x for x in t.waiting if x["label"] == "DFC-002"]
+    assert w and w[0]["symbol"] == "XAUUSDc", t.waiting
+    assert t.register["DFC-002"]["status"] == "WAITING"
+
+
+@test
+def same_message_id_in_two_channels():
+    """DFC aur E Class ke message number alag sequence hain: dono ka #500 ho sakta hai.
+    Pehle state[msg_id] mein doosra pehle ko mita deta tha (BE / miss / layer checks band)."""
+    t = fresh()
+    t.open_signal(sell_limit(), 500, label="DFC-003", meta={"channel": "DFC", "num": 3})
+    t.open_signal(sell_limit(entry=3668.0, sl=3676.0, tp=3655.0), 500, label="ECLASS-001",
+                  meta={"channel": "ECLASS", "num": 40})
+    labels = {st["label"] for st in t.state.values()}
+    assert labels == {"DFC-003", "ECLASS-001"}, labels
+
+
+@test
+def no_price_keeps_signal():
+    """MT5 se price nahi aayi (tick None): pehle exception -> signal hamesha ke liye gaya."""
+    f = FakeMT5()
+    t = fresh(f)
+    f.symbol_info_tick = lambda c: None
+    t.open_signal(sell_limit(), 13, label="DFC-004", meta={"channel": "DFC", "num": 4})
+    assert [w["label"] for w in t.waiting] == ["DFC-004"]
+    assert t.register["DFC-004"]["status"] == "WAITING"
+
+
+@test
+def rejected_signal_retries_then_gives_up():
+    f = FakeMT5()
+    t = fresh(f)
+    f.reject = True
+    t.open_signal(sell_limit(), 14, label="DFC-005", meta={"channel": "DFC", "num": 5})
+    assert [w["label"] for w in t.waiting] == ["DFC-005"], "rejected new signal must be retried"
+    for _ in range(m.MAX_TRIES + 2):
+        for w in t.waiting:
+            w["retry_after"] = 0
+        t.check_waiting()
+    assert not t.waiting
+    assert t.register["DFC-005"]["status"] == "FAIL" and "gave up" in t.register["DFC-005"]["note"]
+    f.reject = False
+    t2 = fresh(f)
+    f.reject = True
+    t2.open_signal(sell_limit(), 15, label="DFC-006", meta={"channel": "DFC", "num": 6})
+    f.reject = False
+    t2.waiting[0]["retry_after"] = 0
+    t2.check_waiting()
+    assert t2.register["DFC-006"]["status"] == "PENDING" and not t2.waiting
+
+
+@test
+def parallel_same_signal_placed_once():
+    """Do threads ek hi signal ek saath (repost + edit): sirf EK order."""
+    f = FakeMT5()
+    t = fresh(f)
+    th = [threading.Thread(target=t.open_signal, args=(sell_limit(), 20 + i),
+                           kwargs={"label": f"DFC-01{i}"}) for i in range(4)]
+    [x.start() for x in th]
+    [x.join() for x in th]
+    placed = [r for r in f.sent if r["action"] == f.TRADE_ACTION_PENDING]
+    assert len(placed) == 1, f"{len(placed)} orders placed for one signal"
+
+
+@test
+def damaged_files_do_not_crash():
+    """Bijli gayi / app band hui likhte waqt: aadhi JSON file. Pehle Trader() crash -> bot start hi nahi hota."""
+    fresh()
+    for name in (m.STATE_FILE, m.WAIT_FILE, m.REG_FILE, m.COUNT_FILE):
+        open(name, "w").write('{"half": ')
+    m.mt5 = FakeMT5()
+    t = m.Trader(dict(CFG))
+    assert t.state == {} and t.waiting == [] and t.register == {}
+    storage.save_json("x.json", {"a": 1})
+    storage.save_json("x.json", {"a": 2})
+    open("x.json", "w").write("{bro")
+    assert storage.load_json("x.json", None) == {"a": 1}, "must restore last good backup"
+
+
+@test
+def symbol_cache_follows_account():
+    f = FakeMT5(symbols=("XAUUSD",))
+    t = fresh(f)
+    assert t.broker_symbol("XAUUSD") == "XAUUSD"
+    f.symbols = ["XAUUSDc"]
+    assert t.broker_symbol("XAUUSD") == "XAUUSDc"
+
+
+# ---------------- app lifecycle (GUI bina screen ke) ----------------
+def load_gui():
+    """customtkinter / telethon ke bagair gui.py import (CI aur Linux par)."""
+    ctk = types.ModuleType("customtkinter")
+    for n in ("CTk", "CTkFrame", "CTkLabel", "CTkButton", "CTkToplevel", "CTkTextbox", "CTkEntry",
+              "CTkScrollableFrame", "CTkCanvas", "CTkSwitch", "CTkCheckBox", "CTkFont", "BooleanVar", "StringVar"):
+        setattr(ctk, n, type(n, (), {"__init__": lambda self, *a, **k: None}))
+    ctk.set_appearance_mode = lambda *a: None
+    sys.modules.setdefault("customtkinter", ctk)
+    try:
+        import telethon  # noqa: F401
+    except ImportError:  # noqa
+        tl = types.ModuleType("telethon")
+        tl.TelegramClient = object
+        tl.events = N(NewMessage=lambda **k: None, MessageEdited=lambda **k: None)
+        sys.modules["telethon"] = tl
+    cwd = os.getcwd()
+    import gui                     # bot.py apne folder mein chdir karta hai: test files wapas temp folder mein
+    os.chdir(cwd)
+    return gui
+
+
+class FakeApp:
+    def __init__(self):
+        self.calls = []
+
+    def ui(self, fn):
+        self.calls.append(fn)
+
+
+@test
+def remote_restart_really_restarts():
+    """Web se Restart: bot band ho kar DOBARA chalna chahiye (pehle band hi reh jata tha). Koi GUI thread nahi chal raha."""
+    gui = load_gui()
+    eng = gui.BotEngine(FakeApp())
+    runs = []
+
+    def fake_main():
+        runs.append(time.time())
+        eng.tg_status = "Connected"
+        while eng.running:
+            time.sleep(0.05)
+        eng.tg_status = "Off"
+    eng._thread_main = fake_main
+    eng.start()
+    time.sleep(0.2)
+    eng.restart()
+    for _ in range(100):
+        if len(runs) == 2 and eng.running:
+            break
+        time.sleep(0.05)
+    assert len(runs) == 2 and eng.running, runs
+    eng.stop()
+
+
+@test
+def web_commands_report_real_result():
+    """Dashboard par 'Starting' nahi, asal natija: 'Running ✓' / 'Stopped ✓'."""
+    gui = load_gui()
+    import cloudsync
+    app = FakeApp()
+    app.engine = eng = gui.BotEngine(app)
+    app.rules = N(version="1", refresh=lambda force=False: None)
+
+    def fake_main():
+        eng.tg_status = "Connected"
+        while eng.running:
+            time.sleep(0.05)
+        eng.tg_status = "Off"
+    eng._thread_main = fake_main
+    cs = cloudsync.CloudSync(app, ".")
+    cmds = iter([{"id": "a1", "cmd": "start", "ts": time.time() * 1000},
+                 {"id": "a2", "cmd": "stop", "ts": time.time() * 1000}])
+
+    class R:
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+        def read(self):
+            return json.dumps(self.body).encode()
+    for want in ("Running ✓", "Stopped ✓"):
+        cloudsync.urlopen = lambda req, timeout=20, b=next(cmds): R(b)
+        cs.check_commands("o/r", "tok")
+        for _ in range(100):
+            if want in str(cs.last_cmd.get("result")):
+                break
+            time.sleep(0.05)
+        assert want in str(cs.last_cmd.get("result")), cs.last_cmd
+
+
+if __name__ == "__main__":
+    bad = 0
+    for fn in TESTS:
+        try:
+            fn()
+            print("OK  ", fn.__name__)
+        except Exception as e:
+            bad += 1
+            print("FAIL", fn.__name__, "->", repr(e))
+    print(f"\n{len(TESTS) - bad}/{len(TESTS)} reliability tests passed")
+    sys.exit(1 if bad else 0)
