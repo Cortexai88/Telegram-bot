@@ -1170,6 +1170,48 @@ class Trader:
         return n
 
     @locked
+    def restore_friday_clean(self, lot_fn=None):
+        """Purane version ne Friday ko signals delete kar diye the (FRIDAY CLEAN). weekend_keep_signals on ho to
+        pichle Friday ke woh signals wapas WAITING mein (ek dafa). Friday ke baad entry lag chuki / TP1 chala gaya
+        to check_waiting khud PAST / MISSED kar deta hai; channel ne INVALID kaha ho to status FRIDAY CLEAN nahi rehta."""
+        if not (self._rule("weekend_rule", True) and self._rule("weekend_keep_signals", True)):
+            return 0
+        from signal_parser import Signal
+        import dataclasses
+        week_ago = time.time() - 7 * 86400
+        have = {w.get("label") for w in self.waiting}
+        until = self._monday_open_ts() if self.market_closed() else None
+        n = 0
+        for lb, r in list(self.register.items()):
+            if not isinstance(r, dict) or r.get("status") != "FRIDAY CLEAN" or lb in have:
+                continue
+            if float(r.get("updated_ts") or 0) < week_ago or not (r.get("symbol") and r.get("side") and r.get("entry")):
+                continue
+            sig = Signal(symbol=r["symbol"], side=r["side"], order_kind="LIMIT", entry=float(r["entry"]),
+                         entry_range=tuple(r["zone"]) if r.get("zone") else None,
+                         sl=float(r["sl"]) if r.get("sl") else None, tps=[float(r["tp"])] if r.get("tp") else [],
+                         be_pips=r.get("be_pips"))
+            lot = None
+            if lot_fn:
+                try:
+                    lot = lot_fn(r.get("channel"), r["symbol"])
+                except Exception:
+                    lot = None
+            w = {"label": lb, "msg_id": r.get("msg_id") or lb, "lot": lot or r.get("lot_total"), "symbol": r["symbol"],
+                 "sig": dataclasses.asdict(sig), "created": r.get("created") or time.strftime("%Y-%m-%d %H:%M"),
+                 "_seen": float(r.get("updated_ts") or time.time())}   # Friday ke baad market ne kya kiya: check hoga
+            if until:
+                w["hold_until"] = until
+            self.waiting.append(w)
+            self._reg(lb, "WAITING", note="weekend signal restored for this week")
+            n += 1
+        if n:
+            self._save_waiting()
+            log.warning("WEEKEND: %d signal(s) deleted last Friday restored to WAITING (checked against price since "
+                        "Friday before placing).", n)
+        return n
+
+    @locked
     def park_channel_pending(self, channel):
         """Friday shaam / weekend par channel ne 'delete all limits' kaha: signals khatam nahi, agle hafte ke liye park."""
         return self._park_pending(channel)
