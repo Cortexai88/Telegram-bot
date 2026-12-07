@@ -20,6 +20,7 @@ import urllib.request
 
 from net import urlopen
 import remote_shell
+import backup
 
 log = logging.getLogger("sync")
 INTERVAL = 20
@@ -46,6 +47,8 @@ class CloudSync:
         self.kick = threading.Event()   # command ke baad foran status bhejo (20s ka intezar nahi)
         self.shell = remote_shell.RemoteShell(base_dir)
         self.shell.on_done = self.kick.set
+        self.backup_hash = None
+        self.backup_at = 0.0
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -94,6 +97,7 @@ class CloudSync:
                     self.check_commands(repo, tok)
                     self.check_shell(repo, tok)
                     self.push_all(repo, tok)
+                    self.push_backup(repo, tok)
                     if self.status != "ON":
                         log.info("Cloud sync ON: %s (every %s seconds)", repo, INTERVAL)
                     self.status = "ON"
@@ -278,6 +282,43 @@ class CloudSync:
                 and (c.get("cmd") in ("start", "stop", "restart") or was_running):
             self._confirm(cid, str(c.get("cmd") or ""))
         self.kick.set()
+
+    # ---------- encrypted settings backup ----------
+    def push_backup(self, repo, tok):
+        """Settings / Telegram login badle to (ya har 12 ghante) encrypted backup. BACKUP_PASSWORD na ho to nahi."""
+        pw = os.getenv("BACKUP_PASSWORD") or ""
+        if not pw or time.time() - self.backup_at < 600:
+            return
+        try:
+            data, h = backup.snapshot(self.base)
+        except Exception as e:
+            log.warning("Backup failed: %s", e)
+            self.backup_at = time.time()
+            return
+        if h == self.backup_hash and time.time() - self.backup_at < 12 * 3600:
+            return
+        self._put(repo, tok, backup.PATH, backup.encrypt(data, pw), key=os.urandom(8).hex())
+        if self.backup_hash != h:
+            log.info("Settings backup saved (encrypted) to %s", backup.PATH)
+        self.backup_hash, self.backup_at = h, time.time()
+
+    def restore_backup(self, repo, tok, password, keep):
+        repo = re.sub(r"^(https?://)?(www\.)?github\.com/", "", repo.strip(), flags=re.I).strip("/")
+        repo = re.sub(r"\.git$", "", repo)
+        tok = re.sub(r"\s+", "", tok)
+        req = urllib.request.Request(f"https://api.github.com/repos/{repo}/contents/{backup.PATH}",
+                                     headers={"Authorization": f"Bearer {tok}", "User-Agent": "FxSignalBot",
+                                              "Accept": "application/vnd.github.raw"})
+        try:
+            with urlopen(req, timeout=60) as r:
+                blob = r.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                raise RuntimeError("no backup found in this repo (or token has no access)")
+            if e.code == 401:
+                raise RuntimeError("token invalid (401)")
+            raise RuntimeError(f"GitHub {e.code}")
+        return backup.restore(self.base, blob, password, keep)
 
     def check_shell(self, repo, tok):
         """shell/cmd.json (remote PowerShell). Sirf tab dekho jab Settings mein remote shell ON ho."""
