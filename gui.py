@@ -281,6 +281,8 @@ class BotEngine:
         log.warning("Telegram login needed: scan the QR code on the VPS with your phone's Telegram app.")
         try:
             qr = await self.client.qr_login()
+            log.info("QR shown (valid %ss). Phone: Telegram > Settings > Devices > Link Desktop Device.",
+                     int(qr.expires.timestamp() - time.time()))
             while self.running:
                 self.app.ui(lambda u=qr.url: self.app.show_qr(u))
                 try:
@@ -303,6 +305,78 @@ class BotEngine:
         if self.app.qr_choice == "cancel":
             raise SystemExit("Login cancelled.")
         self.tg_status = "Connecting to Telegram..."
+
+    @staticmethod
+    def _code_where(t):
+        """Telegram ne code kahan bheja (SentCodeType...) -> aam alfaaz."""
+        n = type(t).__name__ if t is not None else "None"
+        return {"SentCodeTypeApp": "your Telegram app (chat named 'Telegram', on any logged-in device)",
+                "SentCodeTypeSms": "SMS", "SentCodeTypeCall": "a phone call",
+                "SentCodeTypeFlashCall": "a missed call (last digits of the number)",
+                "SentCodeTypeMissedCall": "a missed call (last digits of the number)",
+                "SentCodeTypeEmailCode": "your login email", "SentCodeTypeFragmentSms": "Fragment (fragment.com)",
+                "SentCodeTypeFirebaseSms": "SMS", "SentCodeTypeSmsWord": "SMS (a word)",
+                "SentCodeTypeSmsPhrase": "SMS (a phrase)",
+                "SentCodeTypeSetUpEmailRequired": "nowhere yet: Telegram wants a login email set up first "
+                                                  "(open Telegram on your phone and add one)",
+                }.get(n, n)
+
+    async def _phone_login(self):
+        """Phone + code, lekin log mein likho ke Telegram ne code KAHAN bheja; code na aaye to 'sms' likh kar
+        doosre tareeqe se dobara."""
+        if await self.client.is_user_authorized():
+            return
+        from telethon.errors import (SessionPasswordNeededError, PhoneCodeInvalidError, FloodWaitError,
+                                     PhoneCodeExpiredError, PhoneNumberInvalidError)
+        from telethon.tl.functions.auth import ResendCodeRequest
+        self.tg_status = "Telegram login needed (enter code on VPS)"
+        phone = self.ask_gui(lambda: self.app.ask_text(
+            "Telegram login", "Your Telegram phone number\n(with country code, e.g. +923001234567)"))
+        if not phone:
+            raise SystemExit("Login cancelled.")
+        phone = re.sub(r"[^\d+]", "", phone)
+        try:
+            sent = await self.client.send_code_request(phone)
+        except FloodWaitError as e:
+            raise SystemExit(f"Telegram blocked login tries for {e.seconds // 60 + 1} minutes (too many tries). "
+                             "Wait, then press Start once.")
+        except PhoneNumberInvalidError:
+            raise SystemExit("Telegram says this phone number is invalid. Use +92... format.")
+        for _ in range(6):
+            where = self._code_where(sent.type)
+            log.warning("Telegram login code sent to: %s | next option: %s | wait %ss",
+                        where, self._code_where(getattr(sent, "next_type", None)) if getattr(sent, "next_type", None) else "none",
+                        getattr(sent, "timeout", None))
+            code = self.ask_gui(lambda w=where: self.app.ask_text(
+                "Telegram login", f"Telegram sent the code to:\n{w}\n\n"
+                                  "No code? Type sms and press Next to get it another way."))
+            if code is None:
+                raise SystemExit("Login cancelled.")
+            code = code.strip()
+            if code.lower() in ("", "sms", "resend", "again"):
+                try:
+                    sent = await self.client(ResendCodeRequest(phone, sent.phone_code_hash))
+                except FloodWaitError as e:
+                    raise SystemExit(f"Telegram blocked login tries for {e.seconds // 60 + 1} minutes.")
+                except Exception as e:
+                    log.warning("Resend code failed: %s", e)
+                continue
+            try:
+                await self.client.sign_in(phone, code, phone_code_hash=sent.phone_code_hash)
+                log.info("Telegram login OK (phone code).")
+                return
+            except SessionPasswordNeededError:
+                pw = self.ask_gui(lambda: self.app.ask_text(
+                    "Telegram login", "Your Telegram 2-step verification password", secret=True))
+                await self.client.sign_in(password=pw)
+                log.info("Telegram login OK (code + password).")
+                return
+            except PhoneCodeInvalidError:
+                log.warning("Telegram login: wrong code, try again.")
+            except PhoneCodeExpiredError:
+                log.warning("Telegram login: code expired, sending a new one.")
+                sent = await self.client.send_code_request(phone)
+        raise SystemExit("Telegram login failed after several tries.")
 
     async def _run(self):
         ensure_env_file()
@@ -331,6 +405,9 @@ class BotEngine:
         self.tg_status = "Connecting to Telegram..."
         self.client = TelegramClient("tg_session", int(env("TG_API_ID")), env("TG_API_HASH"))
         await self._qr_login()
+        if not self.running:
+            return
+        await self._phone_login()
         if not self.running:
             return
         await self.client.start(
@@ -724,7 +801,8 @@ class App:
         self.b_rules = ctk.CTkButton(btns, text="☰  Rules", width=100, height=38, corner_radius=10,
                                      font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
                                      border_width=1, border_color=BORDER, command=self.rules_dialog)
-        for b in (self.b_upd, self.b_rules, self.b_paper, self.b_setups, self.b_set, self.b_stop, self.b_start):
+        # Start/Stop sab se right: chhoti window mein pehle baqi buttons kat-te hain, Start kabhi nahi chhupta
+        for b in (self.b_start, self.b_stop, self.b_upd, self.b_rules, self.b_paper, self.b_setups, self.b_set):
             b.pack(side="right", padx=(8, 0))
         self.mode = ctk.CTkLabel(btns, text="", font=F(11, "bold"), corner_radius=12, height=26,
                                  text_color="#111", fg_color=AMBER, width=110)
