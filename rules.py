@@ -51,6 +51,8 @@ DEFAULT_RULES = {
     "weekend_rule": True,         # Friday close par sab limits delete, Monday open tak naye orders WAITING
     "friday_close_utc": "20:00",
     "monday_open_utc": "02:00",
+    "weekend_keep_signals": True, # Friday par delete hue limits khatam nahi: WAITING mein park, Monday open ke baad dobara
+    "weekend_park_from_utc": 16,  # Friday is ghante (UTC) ke baad channel ka "delete all limits" = park (INVALID likha ho to cancel)
     "risky_lot_factor": 1,        # channel "risky / small lot" kahe to lot x yeh (1 = band)
     "setup_history": {},
     "unplace_beyond_pips": 0,     # e.g. 150 = pending laga tha aur market itna door gaya to delete, wapas WAITING
@@ -175,8 +177,9 @@ class Rules:
                      f"before, all pending removed" + (" and open trades closed" if r.get("news_open_positions") ==
                                                        "close" else "")
              + f"; trading resumes {r.get('news_minutes_after')} min after. Zones touched during news are never used."),
-            ("Weekend", f"Friday {r.get('friday_close_utc')} UTC all limits deleted; new orders from Monday "
-                        f"{r.get('monday_open_utc')} UTC."),
+            ("Weekend", f"Friday {r.get('friday_close_utc')} UTC all limits removed from MT5"
+                        + ("; the signals are kept and placed again from Monday " if r.get("weekend_keep_signals", True)
+                           else "; new orders from Monday ") + f"{r.get('monday_open_utc')} UTC."),
             ("Channel messages", "Invalid / delete limits, breakeven, exit, close, SL update and edited signals "
                                  "are followed automatically."),
         ]
