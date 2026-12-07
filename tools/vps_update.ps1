@@ -12,8 +12,10 @@ $bat = Join-Path $dir 'remote_update.bat'
 @"
 @echo off
 ping -n 4 127.0.0.1 >nul
-taskkill /F /PID $($p.Id) >nul 2>&1
+taskkill /F /T /IM "$(Split-Path $exe -Leaf)" >nul 2>&1
 ping -n 4 127.0.0.1 >nul
+taskkill /F /T /IM "$(Split-Path $exe -Leaf)" >nul 2>&1
+ping -n 3 127.0.0.1 >nul
 move /y "$exe.new" "$exe" >> "$dir\update.log" 2>&1
 set PYINSTALLER_RESET_ENVIRONMENT=1
 start "" "$exe"
