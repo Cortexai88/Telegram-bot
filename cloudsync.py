@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 
 from net import urlopen
+import remote_shell
 
 log = logging.getLogger("sync")
 INTERVAL = 20
@@ -43,6 +44,8 @@ class CloudSync:
         self.owner = None
         self._last_problem = ""
         self.kick = threading.Event()   # command ke baad foran status bhejo (20s ka intezar nahi)
+        self.shell = remote_shell.RemoteShell(base_dir)
+        self.shell.on_done = self.kick.set
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True).start()
@@ -89,6 +92,7 @@ class CloudSync:
             if repo:
                 try:
                     self.check_commands(repo, tok)
+                    self.check_shell(repo, tok)
                     self.push_all(repo, tok)
                     if self.status != "ON":
                         log.info("Cloud sync ON: %s (every %s seconds)", repo, INTERVAL)
@@ -122,7 +126,9 @@ class CloudSync:
 
     def _put(self, repo, tok, path, text, key=None):
         """key: badlaav check karne wala text. Kuch na badle to 10 minute mein ek dafa hi bhejo."""
-        h = hashlib.sha1((key if key is not None else text).encode("utf-8")).hexdigest()
+        raw = text if isinstance(text, bytes) else text.encode("utf-8")
+        k = key if key is not None else raw
+        h = hashlib.sha1(k if isinstance(k, bytes) else k.encode("utf-8")).hexdigest()
         if self.hashes.get(path) == h and time.time() - self.pushed.get(path, 0) < HEARTBEAT:
             return
         url = f"https://api.github.com/repos/{repo}/contents/{path}"
@@ -134,7 +140,7 @@ class CloudSync:
                 if e.code != 404:
                     raise RuntimeError(f"GitHub {e.code} (check repo name or token)")
                 sha = None
-        body = {"message": f"sync {path}", "content": base64.b64encode(text.encode("utf-8")).decode()}
+        body = {"message": f"sync {path}", "content": base64.b64encode(raw).decode()}
         if sha:
             body["sha"] = sha
         try:
@@ -185,6 +191,7 @@ class CloudSync:
             "alerts": list(__import__("alerts").RECENT[-10:]),
             "rules_text": a.rules.summary(),
             "paper": self._paper(),
+            "shell": {"allowed": remote_shell.allowed(), "last": self.shell.last},
         }
 
     def _paper(self):
@@ -203,6 +210,14 @@ class CloudSync:
                            self.app.rules.rules.get("setup_history") or {})
 
     def push_all(self, repo, tok):
+        items = self.shell.take_outbox()
+        for i, (path, data) in enumerate(items):       # remote shell ke nateeje pehle
+            try:
+                self._put(repo, tok, path, data)
+            except Exception:
+                with self.shell.lock:                   # agli baar dobara
+                    self.shell.outbox[:0] = items[i:]
+                raise
         t = self.app.engine.trader
         lock = getattr(t, "lock", None)
         if lock:                                  # register doosra thread badal raha ho to copy kharab na ho
@@ -263,6 +278,25 @@ class CloudSync:
                 and (c.get("cmd") in ("start", "stop", "restart") or was_running):
             self._confirm(cid, str(c.get("cmd") or ""))
         self.kick.set()
+
+    def check_shell(self, repo, tok):
+        """shell/cmd.json (remote PowerShell). Sirf tab dekho jab Settings mein remote shell ON ho."""
+        if not remote_shell.allowed() or self.shell.busy:
+            return
+        url = f"https://api.github.com/repos/{repo}/contents/{remote_shell.CMD_PATH}"
+        try:
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}", "User-Agent": "FxSignalBot",
+                                                       "Accept": "application/vnd.github.raw"})
+            with urlopen(req, timeout=20) as r:
+                c = json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return
+            raise
+        except ValueError:
+            return
+        if isinstance(c, dict):
+            self.shell.handle(c)
 
     def _confirm(self, cid, cmd):
         """Start / Stop / Restart ka ASAL natija (sirf 'Starting' nahi): bot sach mein chala ya ruka, web par dikhe."""

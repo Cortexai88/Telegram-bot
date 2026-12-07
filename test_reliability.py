@@ -450,6 +450,50 @@ def friday_clean_from_old_version_is_restored():
     assert t.register["DFC-050"]["status"] == "PENDING" and f.orders, t.register["DFC-050"]
 
 
+@test
+def remote_shell_runs_only_when_allowed():
+    """Remote shell: Settings OFF = kuch nahi chalta; ON = chalta, secret chhup jata, id ek dafa."""
+    import tempfile
+    import remote_shell
+    d = tempfile.mkdtemp()
+    ran = []
+
+    def runner(script, timeout, cwd):
+        ran.append((script, timeout))
+        return 0, "hello token=" + os.environ["SYNC_TOKEN"], 0.1
+    rs = remote_shell.RemoteShell(d, runner=runner)
+    os.environ["SYNC_TOKEN"] = "github_pat_SECRET123456"
+    os.environ["SHELL_ALLOWED"] = "false"
+    now = time.time() * 1000
+    rs.handle({"id": "s1", "ts": now, "script": "dir"})
+    assert not ran and "OFF" in rs.last.get("note", ""), rs.last
+    os.environ["SHELL_ALLOWED"] = "true"
+    assert rs.handle({"id": "s2", "ts": now, "script": "dir", "timeout": 99999})
+    for _ in range(100):
+        if rs.last.get("state") == "done":
+            break
+        time.sleep(0.02)
+    assert ran == [("dir", remote_shell.MAX_TIMEOUT)], ran
+    out = dict(rs.take_outbox())
+    assert "SECRET123" not in out["shell/s2.txt"] and "exit: 0" in out["shell/s2.txt"], out
+    assert not rs.handle({"id": "s2", "ts": now, "script": "dir"}), "same id must not run twice"
+    rs.handle({"id": "s3", "ts": now - 11 * 60 * 1000, "script": "dir"})
+    assert len(ran) == 1, "old command must not run"
+    os.environ["SHELL_ALLOWED"] = "false"
+
+
+@test
+def remote_shell_real_powershell():
+    """Windows (CI) par asal PowerShell: output, exit code, timeout."""
+    if os.name != "nt":
+        return
+    import remote_shell
+    code, out, _ = remote_shell.run_powershell("Write-Output 'hi ü'; exit 3", 60)
+    assert code == 3 and "hi ü" in out, (code, out)
+    code, out, secs = remote_shell.run_powershell("Start-Sleep 30", 5)
+    assert code == -1 and "timeout" in out and secs < 25, (code, out, secs)
+
+
 if __name__ == "__main__":
     bad = 0
     for fn in TESTS:
