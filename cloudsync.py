@@ -369,15 +369,8 @@ class CloudSync:
                 return "already on the latest version"
             ver, url, _ = info
             log.warning("Web update: downloading v%s, app will restart.", ver)
-            e.stop()
-
-            def work():
-                try:
-                    updater.download_and_restart(url)
-                except Exception as ex:
-                    log.error("Web update fail: %s", ex)
-                    e.start()
-            threading.Thread(target=work, daemon=True).start()
+            if not a.start_update(ver, url, from_web=True):
+                return "update already in progress"
             return f"Updating to v{ver}, app back in 1-2 minutes"
         return f"unknown command: {cmd}"
 
