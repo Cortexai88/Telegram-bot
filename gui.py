@@ -724,7 +724,8 @@ class App:
         self.b_rules = ctk.CTkButton(btns, text="☰  Rules", width=100, height=38, corner_radius=10,
                                      font=F(13, "bold"), fg_color=CARD2, hover_color=BORDER,
                                      border_width=1, border_color=BORDER, command=self.rules_dialog)
-        for b in (self.b_upd, self.b_rules, self.b_paper, self.b_setups, self.b_set, self.b_stop, self.b_start):
+        # Start/Stop sab se right: chhoti window mein pehle baqi buttons kat-te hain, Start kabhi nahi chhupta
+        for b in (self.b_start, self.b_stop, self.b_upd, self.b_rules, self.b_paper, self.b_setups, self.b_set):
             b.pack(side="right", padx=(8, 0))
         self.mode = ctk.CTkLabel(btns, text="", font=F(11, "bold"), corner_radius=12, height=26,
                                  text_color="#111", fg_color=AMBER, width=110)
