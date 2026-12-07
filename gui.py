@@ -173,7 +173,21 @@ class BotEngine:
         self.running = False
         loop, client = self.loop, self.client
         if loop and client and loop.is_running():
-            asyncio.run_coroutine_threadsafe(client.disconnect(), loop)
+            # disconnect() ko bot ke APNE loop ke andar chalao. Doosre thread se seedha bulane par Telethon
+            # us thread ke loop par run_until_complete karta tha aur atak jata tha (Update button / web
+            # update isi se hang hote the, app band hi nahi hoti thi).
+            async def _disc():
+                await client.disconnect()
+            try:
+                asyncio.run_coroutine_threadsafe(_disc(), loop)
+            except Exception as e:
+                log.warning("Stop: %s", e)
+
+    def stop_and_wait(self, timeout=15):
+        """Bot band karo aur thread khatam hone ka (zyada se zyada timeout sec) intezar."""
+        self.stop()
+        if self.thread and self.thread is not threading.current_thread():
+            self.thread.join(timeout=timeout)
 
     def restart(self):
         """Stop karo, thread khatam hone ka intezar, phir Start."""
@@ -668,6 +682,10 @@ class App:
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.after(300, self.refresh)
         self.root.after(100, self._pump_ui)
+        try:
+            updater.report_last_update()     # pichhla update OK hua ya fail (wajah ke saath) log mein
+        except Exception as e:
+            log.warning("update.log read: %s", e)
         self.root.after(3000, self.bg_checks)
         threading.Thread(target=self._rows_worker, daemon=True).start()
         self.sync = CloudSync(self, bot.BASE_DIR)
@@ -1087,45 +1105,62 @@ class App:
         self.root.after(6 * 3600 * 1000, self.bg_checks)    # har 6 ghante
 
     def on_update(self):
+        """Ek click: nayi version ho to seedha download, exe badlo, app dobara kholo (koi popup nahi)."""
+        if self.b_upd.cget("state") == "disabled":
+            return
+        self.b_upd.configure(text="Checking…", state="disabled")
+
         def work():
             try:
                 info = updater.check()
             except Exception as e:
                 log.error("Update check failed: %s", e)
-                self.ui(lambda m=str(e): self.info("Update", f"Update check failed: {m}"))
+                self.ui(lambda m=str(e): (self.b_upd.configure(text="⟳  Update", state="normal"),
+                                          self.info("Update", f"Update check failed: {m}")))
                 return
             self.rules.refresh(force=True)
             if not info:
-                self.ui(lambda: self.info(
-                    "Update", f"You have the latest version (v{VERSION}).\nSignal rules refreshed too."))
+                self.ui(lambda: (self.b_upd.configure(text="⟳  Update", state="normal"),
+                                 self.info("Update", f"You have the latest version (v{VERSION}).")))
                 return
-            ver, url, notes = info
-            self.ui(lambda: self._confirm_update(ver, url, notes))
+            self.start_update(info[0], info[1])
         threading.Thread(target=work, daemon=True).start()
 
-    def _confirm_update(self, ver, url, notes):
-        if not self.confirm(f"Nayi version v{ver}", (notes or "Fixes and improvements.")
-                            + "\n\nUpdate now? The bot will be offline for about 1 minute.", yes_text="Update"):
-            return
-        self.engine.stop()
-        log.info("Downloading v%s...", ver)
-        self.b_upd.configure(text="Downloading…", state="disabled")
+    def start_update(self, ver, url, from_web=False):
+        """Download (bot chalta rehta hai) -> bot band -> exe badlo -> app dobara. Kisi bhi thread se."""
+        if getattr(self, "_updating", False):
+            return False
+        self._updating = True
+        log.info("Updating v%s -> v%s (%s)...", VERSION, ver, "web" if from_web else "button")
+        self.ui(lambda: self.b_upd.configure(text="Downloading…", state="disabled"))
+
+        stopped = []
+
+        def stop_bot():
+            stopped.append(self.engine.running)
+            log.info("Download OK. Stopping the bot and restarting into v%s...", ver)
+            self.ui(lambda: self.b_upd.configure(text="Restarting…"))
+            self.engine.stop_and_wait(15)
 
         def work():
             try:
                 updater.download_and_restart(url, progress=lambda p: self.ui(
-                    lambda p=p: self.b_upd.configure(text=f"{int(p * 100)}%")))
+                    lambda p=p: self.b_upd.configure(text=f"{int(p * 100)}%")), before_swap=stop_bot)
             except Exception as e:
-                msg = (f"Update download failed: {e}\n\nOpen this link in a browser and download the exe "
-                       f"manually:\nhttps://github.com/{updater.repo()}/releases/latest")
-                log.error("Update fail: %s", e)
-
-                def back(m=msg):
-                    self.b_upd.configure(text="⟳  Update", state="normal")
-                    self.info("Update fail", m)
+                log.error("Update to v%s FAILED: %s", ver, e)
+                alerts.alert(f"Update to v{ver} failed: {e}", key="updatefail", every=600)
+                self._updating = False
+                if stopped and stopped[0]:
                     self.engine.start()          # update ke liye roka gaya bot wapas chalao
+
+                def back(m=str(e)):
+                    self.b_upd.configure(text="⟳  Update", state="normal")
+                    if not from_web:
+                        self.info("Update failed", f"{m}\n\nManual download:\n"
+                                                   f"https://github.com/{updater.repo()}/releases/latest")
                 self.ui(back)
         threading.Thread(target=work, daemon=True).start()
+        return True
 
     # ---------- channels ----------
     def change_channels(self):
