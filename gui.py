@@ -67,6 +67,9 @@ import customtkinter as ctk
 import bot  # noqa: F401  (.env helpers, config, base folder)
 from bot import ENV_PATH, ensure_env_file, set_env, env, load_cfg, log
 from dotenv import load_dotenv
+import backup
+if backup.apply_pending(bot.BASE_DIR):        # "Restore backup" ke baad: purani settings + Telegram login
+    load_dotenv(ENV_PATH, override=True)
 from telethon import TelegramClient, events
 
 import alerts
@@ -618,6 +621,7 @@ SETTINGS = [  # (key, label, type, hint)
     ("SYNC_REPO", "Cloud sync repo (private)", "text", "e.g. Cortexai88/fx-bot-logs"),
     ("SYNC_TOKEN", "Cloud sync token", "secret", "GitHub fine-grained token"),
     ("SHELL_ALLOWED", "Allow remote shell", "bool", "ON = Claude can run PowerShell here via sync repo"),
+    ("BACKUP_PASSWORD", "Backup password", "secret", "Encrypted settings backup to sync repo. Remember it!"),
 ]
 
 COLS = [("Signal", 95), ("Time", 60), ("Symbol", 80), ("Side", 55), ("Lot", 50), ("Price", 80), ("SL", 80),
@@ -1371,10 +1375,37 @@ class App:
             else:
                 err.configure(text=ENV_PATH, text_color=MUTED)
 
+        def do_restore():
+            vals = {k: vars_[k][0].get().strip() for k in ("SYNC_REPO", "SYNC_TOKEN", "BACKUP_PASSWORD")}
+            if not all(vals.values()):
+                err.configure(text="Restore: fill Cloud sync repo, token and Backup password first.", text_color=RED_H)
+                return
+            err.configure(text="Downloading backup...", text_color=MUTED)
+
+            def work():
+                try:
+                    keep = dict(vals)
+                    for k in ("MT5_PATH", "SHELL_ALLOWED"):
+                        if k in vars_:
+                            v, typ = vars_[k]
+                            keep[k] = ("true" if v.get() else "") if typ == "bool" else v.get().strip()
+                    files = self.sync.restore_backup(vals["SYNC_REPO"], vals["SYNC_TOKEN"],
+                                                     vals["BACKUP_PASSWORD"], keep)
+                    msg = f"Restored {len(files)} files. Restarting the app..."
+                    self.root.after(0, lambda: err.configure(text=msg, text_color=GREEN))
+                    self.root.after(2500, relaunch_app)
+                except Exception as ex:
+                    m = f"Restore failed: {ex}"
+                    self.root.after(0, lambda: err.configure(text=m, text_color=RED_H))
+            threading.Thread(target=work, daemon=True).start()
+
         b = ctk.CTkFrame(d, fg_color="transparent")
         b.pack(fill="x", padx=20, pady=14)
         ctk.CTkButton(b, text="Advanced (.env)", width=130, height=36, corner_radius=10, fg_color="transparent",
                       border_width=1, border_color=BORDER, hover_color=CARD2, command=open_env).pack(side="left")
+        ctk.CTkButton(b, text="Restore backup", width=130, height=36, corner_radius=10, fg_color="transparent",
+                      border_width=1, border_color=BORDER, hover_color=CARD2, command=do_restore).pack(
+            side="left", padx=8)
         ctk.CTkButton(b, text="Save", width=110, height=36, corner_radius=10, font=F(13, "bold"),
                       fg_color=GREEN, hover_color=GREEN_H, command=save).pack(side="right")
         ctk.CTkButton(b, text="Cancel", width=90, height=36, corner_radius=10, fg_color=CARD2,

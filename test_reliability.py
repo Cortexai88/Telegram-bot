@@ -494,6 +494,39 @@ def remote_shell_real_powershell():
     assert code == -1 and "timeout" in out and secs < 25, (code, out, secs)
 
 
+@test
+def backup_roundtrip_encrypted():
+    """Settings backup: password ke baghair nahi khulta; restore pending -> app start par lagta, naye token rehte."""
+    import sqlite3
+    import backup
+    src, dst = tempfile.mkdtemp(), tempfile.mkdtemp()
+    open(os.path.join(src, ".env"), "w").write("TG_API_ID=123\nSYNC_TOKEN=old\nFIXED_LOT=0.1\n")
+    db = sqlite3.connect(os.path.join(src, "tg_session.session"))
+    db.execute("create table s(x)")
+    db.execute("insert into s values ('login')")
+    db.commit()
+    open(os.path.join(src, "signals_register.json"), "w").write("{}")
+    open(os.path.join(src, "cmd_done.txt"), "w").write("x")
+    data, h = backup.snapshot(src)
+    blob = backup.encrypt(data, "pw1")
+    assert b"TG_API_ID" not in blob and b"login" not in blob
+    try:
+        backup.restore(dst, blob, "wrong")
+        raise AssertionError("wrong password must fail")
+    except ValueError:
+        pass
+    open(os.path.join(dst, ".env"), "w").write("SYNC_TOKEN=new\n")
+    files = backup.restore(dst, blob, "pw1", {"SYNC_TOKEN": "new", "MT5_PATH": ""})
+    assert set(files) == {".env", "tg_session.session", "signals_register.json"}, files
+    assert open(os.path.join(dst, ".env")).read() == "SYNC_TOKEN=new\n", "not applied before restart"
+    backup.apply_pending(dst)
+    env_txt = open(os.path.join(dst, ".env")).read()
+    assert "TG_API_ID=123" in env_txt and "SYNC_TOKEN=new" in env_txt and "old" not in env_txt, env_txt
+    assert sqlite3.connect(os.path.join(dst, "tg_session.session")).execute("select x from s").fetchone() == ("login",)
+    assert os.path.exists(os.path.join(dst, ".env.bak")) and not os.path.exists(os.path.join(dst, "restore_pending"))
+    assert backup.snapshot(src)[1] == h, "hash stable"
+
+
 if __name__ == "__main__":
     bad = 0
     for fn in TESTS:
