@@ -808,6 +808,10 @@ class Trader:
         within = float(self._rule("place_within_pips", 0) or 0)
         keep = []
         for w in self.waiting:
+            if w.get("hold_until") and time.time() < float(w["hold_until"]):
+                w["_seen"] = time.time()          # weekend park: Monday open tak ruko
+                keep.append(w)
+                continue
             d = dict(w["sig"])
             if d.get("entry_range"):
                 d["entry_range"] = tuple(d["entry_range"])
@@ -1116,10 +1120,76 @@ class Trader:
         wd, t = now.weekday(), (now.hour, now.minute)
         return (wd == 4 and t >= fri) or wd in (5, 6) or (wd == 0 and t < mon)
 
+    def _monday_open_ts(self):
+        """Agle Monday monday_open_utc ka waqt (unix ts). Weekend park kiye signals tab tak ruke rehte hain."""
+        import datetime as dt
+        h, m = (int(x) for x in str(self._rule("monday_open_utc", "02:00")).split(":")[:2])
+        now = dt.datetime.utcnow()
+        days = (7 - now.weekday()) % 7
+        mon = (now + dt.timedelta(days=days)).replace(hour=h, minute=m, second=0, microsecond=0)
+        if mon <= now:
+            mon += dt.timedelta(days=7)
+        return mon.replace(tzinfo=dt.timezone.utc).timestamp()
+
+    def _park_pending(self, channel=None, note="weekend: limit removed, active again Monday"):
+        """Bot ke pending orders MT5 se hatao aur signal WAITING mein rakho (agle hafte dobara lagega).
+        channel diya ho to sirf us channel ke. Lock caller ke paas. Return: kitne signals park hue."""
+        until = self._monday_open_ts()
+        n = 0
+        for w in self.waiting:
+            if channel and not str(w.get("label", "")).startswith(channel + "-"):
+                continue
+            w["hold_until"] = until
+        if not (mt5 and self.connected) or self.dry:
+            self._save_waiting()
+            return 0
+        orders = {o.ticket for o in (mt5.orders_get() or []) if o.magic == self.cfg["MAGIC"]}
+        live_p = {p.identifier for p in (mt5.positions_get() or [])}
+        for key, st in self.state.items():
+            if not isinstance(st, dict) or st.get("done") or not st.get("pending"):
+                continue
+            if channel and not str(st.get("label", "")).startswith(channel + "-"):
+                continue
+            tk = set(st.get("tickets", []))
+            mine = tk & orders
+            if not mine:
+                continue
+            for t in mine:
+                self._send({"action": mt5.TRADE_ACTION_REMOVE, "order": t})
+            st["pending"] = False
+            if tk & live_p or len(mine) != len(tk) or not st.get("sig"):
+                continue                      # koi layer bhar chuki: baqi limits hi hatao, signal park nahi
+            st["done"] = True
+            self.waiting.append({"label": st.get("label"), "msg_id": st.get("msg_id", key), "lot": st.get("lot"),
+                                 "symbol": st["symbol"], "sig": st["sig"], "created": time.strftime("%Y-%m-%d %H:%M"),
+                                 "_seen": time.time(), "hold_until": until})
+            self._reg(st.get("label"), "WAITING", note=note)
+            n += 1
+        self._save()
+        self._save_waiting()
+        return n
+
+    @locked
+    def park_channel_pending(self, channel):
+        """Friday shaam / weekend par channel ne 'delete all limits' kaha: signals khatam nahi, agle hafte ke liye park."""
+        return self._park_pending(channel)
+
+    def weekend_delete_is_park(self, text):
+        """Weekend wala 'delete all limits' (sirf market band hone ki wajah se) = park. 'INVALID' likha ho to asal cancel."""
+        if not (self._rule("weekend_rule", True) and self._rule("weekend_keep_signals", True)):
+            return False
+        if "INVALID" in str(text).upper():
+            return False
+        import datetime as dt
+        now = dt.datetime.utcnow()
+        return self.market_closed() or (now.weekday() == 4 and now.hour >= int(self._rule("weekend_park_from_utc", 16)))
+
     @locked
     def check_weekend(self):
-        """Friday close par ek dafa: bot ke sab pending orders + WAITING delete (channels bhi yahi kehte hain).
-        Chalu trades nahi chhede jaate. Weekend mein aaye naye signals Monday ke liye WAITING mein rehte hain."""
+        """Friday close par ek dafa: bot ke sab pending orders MT5 se hatao (channels bhi yahi kehte hain).
+        Signals khoye nahi jaate: WAITING mein park, Monday monday_open_utc ke baad dobara lagte hain
+        (channels: 'previous pending signals remain valid'). weekend_keep_signals=false = purana tareeqa (sab delete).
+        Chalu trades nahi chhede jaate."""
         if not self.market_closed():
             return
         import datetime as dt
@@ -1131,6 +1201,12 @@ class Trader:
             return
         self.counters["_weekend_clean"] = key
         save_json(COUNT_FILE, self.counters)
+        if self._rule("weekend_keep_signals", True):
+            m = self._park_pending()
+            log.warning("WEEKEND: %d pending signal(s) removed from MT5; %d signal(s) kept in WAITING for next week. "
+                        "Orders again after Monday %s UTC (if still valid).", m, len(self.waiting),
+                        self._rule("monday_open_utc", "02:00"))
+            return
         for w in self.waiting:
             self._reg(w.get("label"), "FRIDAY CLEAN", note="weekend: limit delete")
         n = len(self.waiting)

@@ -391,6 +391,11 @@ class BotEngine:
                     if not num and len(text) < 250 and re.search(
                             r"(DELETE|REMOVE|CANCEL)\s+ALL\s+(THE\s+)?(PENDING\s+)?(LIMITS?|ORDERS?|SIGNALS?)|"
                             r"ALL\s+(PREVIOUS\s+|OLD\s+)?SIGNALS?\s+(ARE\s+)?INVALID", text.upper()):
+                        if self.trader.weekend_delete_is_park(text):
+                            n = self.trader.park_channel_pending(chan)
+                            log.warning("%s said delete all limits (weekend): pending removed, signals kept for "
+                                        "next week (%d moved to WAITING).", chan, n)
+                            return
                         n = self.trader.cancel_channel_pending(chan)
                         log.warning("%s said delete all limits: %d signal(s) removed.", chan, n)
                         return

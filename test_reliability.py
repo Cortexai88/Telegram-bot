@@ -382,6 +382,58 @@ def web_commands_report_real_result():
         assert want in str(cs.last_cmd.get("result")), cs.last_cmd
 
 
+@test
+def weekend_keeps_signals_for_next_week():
+    """Friday close: limits MT5 se hatte hain, lekin signals khatam nahi (channels: 'previous pending signals
+    remain valid'). Monday open ke baad dobara lagte hain."""
+    f = FakeMT5(price=3660.0)
+    t = fresh(f, weekend_rule=True, place_within_pips=100)
+    closed = [True]
+    t.market_closed = lambda: closed[0]
+    closed[0] = False
+    t.open_signal(sell_limit(), 22, label="DFC-022", meta={"channel": "DFC", "num": 22})
+    assert t.register["DFC-022"]["status"] == "PENDING" and len(f.orders) == 1
+    closed[0] = True
+    t.check_weekend()
+    assert not f.orders, "pending must be removed from MT5 for the weekend"
+    assert [w["label"] for w in t.waiting] == ["DFC-022"], t.waiting
+    assert t.register["DFC-022"]["status"] == "WAITING"
+    t.check_waiting()
+    assert not f.orders, "no orders while market is closed"
+    # Monday open: hold khatam
+    closed[0] = False
+    for w in t.waiting:
+        w["hold_until"] = time.time() - 1
+    t.check_waiting()
+    assert len(f.orders) == 1 and t.register["DFC-022"]["status"] == "PENDING", t.register["DFC-022"]
+
+
+@test
+def weekend_hold_blocks_until_monday_even_if_market_open():
+    """Friday 19:00 channel ne 'delete all limits' kaha: park; 20:00 se pehle bhi dobara mat lagao."""
+    f = FakeMT5(price=3660.0)
+    t = fresh(f, weekend_rule=True, place_within_pips=100)
+    t.market_closed = lambda: False
+    t.open_signal(sell_limit(), 23, label="ECLASS-023", meta={"channel": "ECLASS", "num": 23})
+    t.open_signal(sell_limit(entry=3665.0), 24, label="DFC-024", meta={"channel": "DFC", "num": 24})
+    assert len(f.orders) == 2
+    assert t.park_channel_pending("ECLASS") == 1
+    assert len(f.orders) == 1 and f.orders[0].comment.startswith("DFC-024")
+    t.check_waiting()
+    assert len(f.orders) == 1, "parked signal must wait for Monday"
+    assert t.waiting[0]["hold_until"] > time.time()
+
+
+@test
+def weekend_delete_with_invalid_still_cancels():
+    t = fresh(FakeMT5(), weekend_rule=True)
+    t.market_closed = lambda: True
+    assert t.weekend_delete_is_park("Delete all pending limits")
+    assert not t.weekend_delete_is_park("Delete all limits, all signals are invalid now")
+    t.rules.rules["weekend_keep_signals"] = False
+    assert not t.weekend_delete_is_park("Delete all pending limits")
+
+
 if __name__ == "__main__":
     bad = 0
     for fn in TESTS:
