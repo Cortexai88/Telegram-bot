@@ -434,6 +434,22 @@ def weekend_delete_with_invalid_still_cancels():
     assert not t.weekend_delete_is_park("Delete all pending limits")
 
 
+@test
+def friday_clean_from_old_version_is_restored():
+    """Purane version ne Friday ko 8 waiting signals delete kiye: update ke baad wapas WAITING, phir lagte hain."""
+    f = FakeMT5(price=3660.0)
+    t = fresh(f, weekend_rule=True, place_within_pips=100)
+    t.market_closed = lambda: False
+    t._reg("DFC-050", "FRIDAY CLEAN", sell_limit(zone=(3664.0, 3668.0)), "XAUUSD", "weekend: limit delete")
+    t.register["DFC-050"]["channel"] = "DFC"
+    t._reg("DFC-051", "INVALID", sell_limit(), "XAUUSD")
+    assert t.restore_friday_clean(lambda ch, sym: 0.4) == 1
+    assert [w["label"] for w in t.waiting] == ["DFC-050"] and t.waiting[0]["lot"] == 0.4
+    assert t.restore_friday_clean() == 0, "only once"
+    t.check_waiting()
+    assert t.register["DFC-050"]["status"] == "PENDING" and f.orders, t.register["DFC-050"]
+
+
 if __name__ == "__main__":
     bad = 0
     for fn in TESTS:

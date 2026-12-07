@@ -311,6 +311,12 @@ class BotEngine:
         trader.rules = self.app.rules
         trader.news = self.app.news
         self.trader = trader
+        try:                                   # purane version ke Friday-deleted signals wapas (ek dafa)
+            await asyncio.get_running_loop().run_in_executor(
+                self.check_pool, trader.restore_friday_clean,
+                lambda ch, sym: self.channel_lot(ch) or self.app.rules.lot_for(sym))
+        except Exception:
+            log.exception("Could not restore weekend signals")
         from paper import PaperBook
         self.paper = PaperBook(trader, lambda ch: self.channel_lot(ch) or float(env("FIXED_LOT", "0.01") or 0.01))
         if not self.running:                   # MT5 se jurte waqt Stop dabaya
