@@ -450,6 +450,73 @@ def friday_clean_from_old_version_is_restored():
     assert t.register["DFC-050"]["status"] == "PENDING" and f.orders, t.register["DFC-050"]
 
 
+class TwoTerminals:
+    """Do MT5 terminal: initialize(path=...) jis ka path ho wahi 'active'. Baqi sab calls usi ko jati hain."""
+    def __init__(self, a, b):
+        self.terms = {"C:\\MT5-DFC\\terminal64.exe": a, "C:\\MT5-ECLASS\\terminal64.exe": b}
+        self.active = a
+        self.inits = 0
+
+    def initialize(self, **kw):
+        self.inits += 1
+        assert kw.get("portable") is True
+        self.active = self.terms[kw["path"]]
+        return self.active.initialize(**kw)
+
+    def __getattr__(self, n):
+        return getattr(self.active, n)
+
+
+@test
+def one_app_two_mt5_terminals():
+    """DFC signal DFC wale MT5 mein, E Class wala E Class MT5 mein; checks dono par; ek MT5 band ho to doosra chalta rahe."""
+    for f in os.listdir("."):
+        os.remove(f)
+    a, b = FakeMT5(login=111), FakeMT5(login=222)
+    m.mt5 = tt = TwoTerminals(a, b)
+    m._ACTIVE[0] = None
+    envs = {"MT5_PATH_DFC": "C:\\MT5-DFC\\terminal64.exe", "MT5_PATH_ECLASS": '"C:\\MT5-ECLASS\\terminal64.exe"'}
+    t = m.MultiTrader(dict(CFG), lambda k: envs.get(k, ""))
+    t.rules = StubRules()
+    assert len(t.traders) == 2 and t.for_channel("ECLASS").tag == "ECLASS" and t.for_channel("DFC") is t.main
+    lb1, lb2 = t.next_label("DFC"), t.next_label("ECLASS")
+    t.open_signal(sell_limit(), 11, label=lb1, meta={"channel": "DFC", "num": 1})
+    t.open_signal(sell_limit(), 12, label=lb2, meta={"channel": "ECLASS", "num": 1})
+    assert [o.comment.split("-TP")[0] for o in a.orders] == ["DFC-001"], a.orders
+    assert [o.comment.split("-TP")[0] for o in b.orders] == ["ECLASS-001"], b.orders
+    assert set(t.register) == {"DFC-001", "ECLASS-001"}
+    assert os.path.exists("signals_register_ECLASS.json") and os.path.exists("signals_register.json")
+    assert "111" in t.account_text and "222" in t.account_text
+    assert t.ensure_connected() is True
+    n = tt.inits
+    t.check_waiting(); t.check_results()
+    assert tt.inits > n, "checks must run on both terminals"
+    t.close_label("ECLASS-001")
+    assert not b.orders and a.orders, (a.orders, b.orders)
+    b.up = False; b.can_init = False                 # E Class MT5 band
+    t.ensure_connected()
+    assert t.ensure_connected() is True and t._up == [t.main]
+    t.open_signal(sell_limit(entry=3666.0, sl=3674.0), 13, label=t.next_label("DFC"), meta={"channel": "DFC", "num": 2})
+    t.check_waiting()
+    assert len(a.orders) == 2, "DFC keeps trading while E Class MT5 is down"
+    t.guarded(lambda: None)
+    t.shutdown()
+
+
+@test
+def one_mt5_unchanged():
+    """Koi channel path nahi: sirf ek Trader, file names wahi, koi switch nahi."""
+    for f in os.listdir("."):
+        os.remove(f)
+    m.mt5 = f = FakeMT5()
+    m._ACTIVE[0] = None
+    t = m.MultiTrader(dict(CFG), lambda k: "")
+    t.rules = StubRules()
+    assert t.traders == [t.main] and t.register is t.main.register
+    t.open_signal(sell_limit(), 11, label=t.next_label("ECLASS"), meta={"channel": "ECLASS", "num": 1})
+    assert f.orders and os.path.exists("signals_register.json")
+
+
 if __name__ == "__main__":
     bad = 0
     for fn in TESTS:

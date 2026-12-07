@@ -74,7 +74,7 @@ import re
 from signal_parser import parse, Signal, resolve, signal_number, followup_action, detect_setup, is_risky, is_complete, \
     valid_only, followup_numbers
 from setups import setup_stats
-from mt5_trader import Trader, MT5NotReady
+from mt5_trader import MultiTrader, MT5NotReady
 from rules import Rules
 import updater
 from cloudsync import CloudSync
@@ -311,7 +311,7 @@ class BotEngine:
         if self.trader:
             self.trader.shutdown()
         self.trader = None
-        trader = await asyncio.get_running_loop().run_in_executor(self.check_pool, Trader, cfg)
+        trader = await asyncio.get_running_loop().run_in_executor(self.check_pool, MultiTrader, cfg, env)
         trader.rules = self.app.rules
         trader.news = self.app.news
         self.trader = trader
@@ -434,7 +434,7 @@ class BotEngine:
                                             since_ts=when.timestamp() if (backfill and when) else None)
                 elif result and not backfill:
                     for cmd in result:
-                        self.trader.handle_command(cmd, reply_to)
+                        self.trader.handle_command(cmd, reply_to, channel=chan)
                 elif not backfill:
                     log.info("Not a signal, ignored.")
             except Exception:
@@ -518,7 +518,7 @@ class BotEngine:
                     await ex(self.trader.check_far_pending)
                     await ex(self.trader.check_results)
                     try:
-                        await ex(self.paper.update)          # paper trades (sirf hisaab)
+                        await ex(self.trader.guarded, self.paper.update)          # paper trades (sirf hisaab)
                     except Exception:
                         log.exception("Paper trading check failed")
                     if rr.rules.get("cancel_if_tp1_before_entry", True):
@@ -613,6 +613,8 @@ SETTINGS = [  # (key, label, type, hint)
     ("MAX_TPS", "Trades per signal (TPs)", "text", "One trade per TP"),
     ("SYMBOL_SUFFIX", "Symbol suffix", "text", "Leave empty for XAUUSD"),
     ("MT5_PATH", "MT5 terminal path", "text", "Empty = default MT5. e.g. C:\\MT5-DFC\\terminal64.exe"),
+    ("MT5_PATH_DFC", "DFC MT5 path (2nd MT5)", "text", "Empty = MT5 above. e.g. C:\\MT5-DFC\\terminal64.exe"),
+    ("MT5_PATH_ECLASS", "E Class MT5 path (2nd MT5)", "text", "Empty = MT5 above. e.g. C:\\MT5-ECLASS\\terminal64.exe"),
     ("DRY_RUN", "DRY RUN (test mode)", "bool", "ON = no real orders"),
     ("REQUIRE_SL", "Skip signals without SL", "bool", ""),
     ("SYNC_REPO", "Cloud sync repo (private)", "text", "e.g. Cortexai88/fx-bot-logs"),
