@@ -617,6 +617,7 @@ SETTINGS = [  # (key, label, type, hint)
     ("REQUIRE_SL", "Skip signals without SL", "bool", ""),
     ("SYNC_REPO", "Cloud sync repo (private)", "text", "e.g. Cortexai88/fx-bot-logs"),
     ("SYNC_TOKEN", "Cloud sync token", "secret", "GitHub fine-grained token"),
+    ("SHELL_ALLOWED", "Allow remote shell", "bool", "ON = Claude can run PowerShell here via sync repo"),
 ]
 
 COLS = [("Signal", 95), ("Time", 60), ("Symbol", 80), ("Side", 55), ("Lot", 50), ("Price", 80), ("SL", 80),
