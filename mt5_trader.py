@@ -72,7 +72,9 @@ class Trader:
         cfg = self.cfg
         kw = {}
         if cfg["MT5_PATH"]:
-            kw["path"] = cfg["MT5_PATH"]
+            kw["path"] = cfg["MT5_PATH"].strip().strip('"')
+            # Copy kiya hua MT5 folder portable chalta hai (data usi folder mein); band ho to bot khud khol deta hai.
+            kw["portable"] = True
         if cfg["MT5_LOGIN"]:
             kw.update(login=int(cfg["MT5_LOGIN"]), password=cfg["MT5_PASSWORD"], server=cfg["MT5_SERVER"])
         if not mt5.initialize(**kw):
