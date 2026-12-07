@@ -45,16 +45,20 @@ if "--selftest" in sys.argv:
 
 if os.name == "nt" and getattr(sys, "frozen", False):
     # Sirf EK app chale: do app ek saath chalein to Telegram session lock hota hai aur orders double ho sakte hain.
-    import ctypes
+    # Har folder ki apni app: alag folder = alag .env, tg_session, MT5 (do MT5 / do channels ke liye do folders).
+    # Usi folder mein doosri copy (ya update ke baad nayi exe) purani ke band hone ka intezar karti hai.
+    import ctypes, hashlib
     _k32 = ctypes.windll.kernel32
+    _MUTEX_NAME = "Local\\FxSignalBot_single_instance_" + hashlib.md5(
+        os.path.dirname(os.path.abspath(sys.executable)).lower().encode("utf-8")).hexdigest()[:12]
     for _i in range(20):                       # update ke baad purani app band hone tak thora intezar
-        _MUTEX = _k32.CreateMutexW(None, False, "Local\\FxSignalBot_single_instance")
+        _MUTEX = _k32.CreateMutexW(None, False, _MUTEX_NAME)
         if _k32.GetLastError() != 183:         # 183 = ERROR_ALREADY_EXISTS
             break
         _k32.CloseHandle(_MUTEX)
         time.sleep(1)
     else:
-        ctypes.windll.user32.MessageBoxW(None, "AutoPips is already running.\n\nOnly one copy can run at a time. "
+        ctypes.windll.user32.MessageBoxW(None, "AutoPips is already running from this folder.\n\nOnly one copy per folder. For a 2nd MT5, put the exe in another folder. "
                                          "Check the taskbar or Task Manager.", "AutoPips", 0x40)
         sys.exit(0)
 
@@ -608,6 +612,7 @@ SETTINGS = [  # (key, label, type, hint)
     ("RISK_PERCENT", "Risk %", "text", "0 = use fixed lot above"),
     ("MAX_TPS", "Trades per signal (TPs)", "text", "One trade per TP"),
     ("SYMBOL_SUFFIX", "Symbol suffix", "text", "Leave empty for XAUUSD"),
+    ("MT5_PATH", "MT5 terminal path", "text", "Empty = default MT5. e.g. C:\\MT5-DFC\\terminal64.exe"),
     ("DRY_RUN", "DRY RUN (test mode)", "bool", "ON = no real orders"),
     ("REQUIRE_SL", "Skip signals without SL", "bool", ""),
     ("SYNC_REPO", "Cloud sync repo (private)", "text", "e.g. Cortexai88/fx-bot-logs"),
@@ -649,7 +654,8 @@ class StatusCard(ctk.CTkFrame):
 class App:
     def __init__(self):
         self.root = ctk.CTk(fg_color=BG)
-        self.root.title("AutoPips  ·  Telegram → MT5")
+        _folder = os.path.basename(os.path.dirname(os.path.abspath(sys.argv[0])))
+        self.root.title(f"AutoPips  ·  Telegram → MT5  ·  {_folder}")
         self.root.geometry("1000x680")
         self.root.minsize(880, 600)
         self.logq = queue.Queue()
