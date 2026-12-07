@@ -516,6 +516,82 @@ def one_mt5_unchanged():
     t.open_signal(sell_limit(), 11, label=t.next_label("ECLASS"), meta={"channel": "ECLASS", "num": 1})
     assert f.orders and os.path.exists("signals_register.json")
 
+@test
+def remote_shell_runs_only_when_allowed():
+    """Remote shell: Settings OFF = kuch nahi chalta; ON = chalta, secret chhup jata, id ek dafa."""
+    import tempfile
+    import remote_shell
+    d = tempfile.mkdtemp()
+    ran = []
+
+    def runner(script, timeout, cwd):
+        ran.append((script, timeout))
+        return 0, "hello token=" + os.environ["SYNC_TOKEN"], 0.1
+    rs = remote_shell.RemoteShell(d, runner=runner)
+    os.environ["SYNC_TOKEN"] = "github_pat_SECRET123456"
+    os.environ["SHELL_ALLOWED"] = "false"
+    now = time.time() * 1000
+    rs.handle({"id": "s1", "ts": now, "script": "dir"})
+    assert not ran and "OFF" in rs.last.get("note", ""), rs.last
+    os.environ["SHELL_ALLOWED"] = "true"
+    assert rs.handle({"id": "s2", "ts": now, "script": "dir", "timeout": 99999})
+    for _ in range(100):
+        if rs.last.get("state") == "done":
+            break
+        time.sleep(0.02)
+    assert ran == [("dir", remote_shell.MAX_TIMEOUT)], ran
+    out = dict(rs.take_outbox())
+    assert "SECRET123" not in out["shell/s2.txt"] and "exit: 0" in out["shell/s2.txt"], out
+    assert not rs.handle({"id": "s2", "ts": now, "script": "dir"}), "same id must not run twice"
+    rs.handle({"id": "s3", "ts": now - 11 * 60 * 1000, "script": "dir"})
+    assert len(ran) == 1, "old command must not run"
+    os.environ["SHELL_ALLOWED"] = "false"
+
+
+@test
+def remote_shell_real_powershell():
+    """Windows (CI) par asal PowerShell: output, exit code, timeout."""
+    if os.name != "nt":
+        return
+    import remote_shell
+    code, out, _ = remote_shell.run_powershell("Write-Output 'hi ü'; exit 3", 60)
+    assert code == 3 and "hi ü" in out, (code, out)
+    code, out, secs = remote_shell.run_powershell("Start-Sleep 30", 5)
+    assert code == -1 and "timeout" in out and secs < 25, (code, out, secs)
+
+
+@test
+def backup_roundtrip_encrypted():
+    """Settings backup: password ke baghair nahi khulta; restore pending -> app start par lagta, naye token rehte."""
+    import sqlite3
+    import backup
+    src, dst = tempfile.mkdtemp(), tempfile.mkdtemp()
+    open(os.path.join(src, ".env"), "w").write("TG_API_ID=123\nSYNC_TOKEN=old\nFIXED_LOT=0.1\n")
+    db = sqlite3.connect(os.path.join(src, "tg_session.session"))
+    db.execute("create table s(x)")
+    db.execute("insert into s values ('login')")
+    db.commit()
+    open(os.path.join(src, "signals_register.json"), "w").write("{}")
+    open(os.path.join(src, "cmd_done.txt"), "w").write("x")
+    data, h = backup.snapshot(src)
+    blob = backup.encrypt(data, "pw1")
+    assert b"TG_API_ID" not in blob and b"login" not in blob
+    try:
+        backup.restore(dst, blob, "wrong")
+        raise AssertionError("wrong password must fail")
+    except ValueError:
+        pass
+    open(os.path.join(dst, ".env"), "w").write("SYNC_TOKEN=new\n")
+    files = backup.restore(dst, blob, "pw1", {"SYNC_TOKEN": "new", "MT5_PATH": ""})
+    assert set(files) == {".env", "tg_session.session", "signals_register.json"}, files
+    assert open(os.path.join(dst, ".env")).read() == "SYNC_TOKEN=new\n", "not applied before restart"
+    backup.apply_pending(dst)
+    env_txt = open(os.path.join(dst, ".env")).read()
+    assert "TG_API_ID=123" in env_txt and "SYNC_TOKEN=new" in env_txt and "old" not in env_txt, env_txt
+    assert sqlite3.connect(os.path.join(dst, "tg_session.session")).execute("select x from s").fetchone() == ("login",)
+    assert os.path.exists(os.path.join(dst, ".env.bak")) and not os.path.exists(os.path.join(dst, "restore_pending"))
+    assert backup.snapshot(src)[1] == h, "hash stable"
+
 
 if __name__ == "__main__":
     bad = 0
