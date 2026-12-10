@@ -281,10 +281,13 @@ class BotEngine:
         log.warning("Telegram login needed: scan the QR code on the VPS with your phone's Telegram app.")
         try:
             qr = await self.client.qr_login()
-            log.info("QR shown (valid %ss). Phone: Telegram > Settings > Devices > Link Desktop Device.",
-                     int(qr.expires.timestamp() - time.time()))
+            log.info("QR shown (valid %ss). Phone: Telegram > Settings > Devices > Link Desktop Device. "
+                     "Also on the web dashboard.", int(qr.expires.timestamp() - time.time()))
+            sync = getattr(self.app, "sync", None)
             while self.running:
                 self.app.ui(lambda u=qr.url: self.app.show_qr(u))
+                if sync:                       # web dashboard par bhi (PC/laptop par khol kar phone se scan)
+                    sync.set_qr(qr.url, qr.expires.timestamp())
                 try:
                     await qr.wait(timeout=5)
                     log.info("Telegram login OK (QR).")
@@ -300,8 +303,13 @@ class BotEngine:
                     await self.client.sign_in(password=pw)
                     log.info("Telegram login OK (QR + password).")
                     break
+        except Exception as e:
+            log.warning("QR login error: %s", e)
+            raise
         finally:
             self.app.ui(self.app.close_qr)
+            if getattr(self.app, "sync", None):
+                self.app.sync.set_qr(None)
         if self.app.qr_choice == "cancel":
             raise SystemExit("Login cancelled.")
         self.tg_status = "Connecting to Telegram..."
