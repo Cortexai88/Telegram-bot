@@ -48,6 +48,8 @@ class CloudSync:
         self.shell = remote_shell.RemoteShell(base_dir)
         self.shell.on_done = self.kick.set
         self.backup_hash = None
+        self.qr = None                  # Telegram login QR: web dashboard par dikhane ke liye
+        self.qr_sent = "x"
         self.backup_at = 0.0
 
     def start(self):
@@ -94,6 +96,7 @@ class CloudSync:
             repo, tok = self._cfg()
             if repo:
                 try:
+                    self.push_qr(repo, tok)
                     self.check_commands(repo, tok)
                     self.check_shell(repo, tok)
                     self.push_all(repo, tok)
@@ -282,6 +285,30 @@ class CloudSync:
                 and (c.get("cmd") in ("start", "stop", "restart") or was_running):
             self._confirm(cid, str(c.get("cmd") or ""))
         self.kick.set()
+
+    # ---------- Telegram login QR on the web dashboard ----------
+    def set_qr(self, url, expires=None):
+        """Naya QR (ya None = login khatam). Foran GitHub par (QR sirf ~30 second chalta hai)."""
+        if url == (self.qr or {}).get("url") and url is not None:
+            return
+        self.qr = {"url": url, "expires": expires} if url else None
+        self.kick.set()
+
+    def push_qr(self, repo, tok):
+        q = self.qr
+        url = (q or {}).get("url")
+        if url == self.qr_sent:
+            return
+        if url:
+            import qrcode
+            m = qrcode.QRCode(border=4)
+            m.add_data(url)
+            body = {"active": True, "expires": q.get("expires"), "updated": time.time(),
+                    "matrix": ["".join("1" if c else "0" for c in row) for row in m.get_matrix()]}
+        else:
+            body = {"active": False, "updated": time.time()}
+        self._put(repo, tok, "login_qr.json", json.dumps(body))
+        self.qr_sent = url
 
     # ---------- encrypted settings backup ----------
     def push_backup(self, repo, tok):
