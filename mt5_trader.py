@@ -24,6 +24,20 @@ COUNT_FILE = "signal_counters.json"
 REG_FILE = "signals_register.json"       # har signal ka record (WAITING / PENDING / OPEN / CANCELLED ...)
 
 
+# Sab Traders ka ek hi MetaTrader5 connection hai (python package ek waqt mein ek terminal se jurta hai).
+# Do MT5 (DFC / E Class alag) hon to har kaam se pehle sahi terminal se juro; ek lock taake beech mein koi aur na badle.
+_MT5_LOCK = threading.RLock()
+_ACTIVE = [None]                          # abhi kis terminal (path key) se jure hain
+
+
+def _fname(base, tag):
+    """trades_state.json -> trades_state_ECLASS.json (doosre MT5 wale Trader ki apni files)."""
+    if not tag:
+        return base
+    root, ext = os.path.splitext(base)
+    return f"{root}_{tag}{ext}"
+
+
 MAX_TRIES = 15                            # WAITING signal ko MT5 itni dafa mana kare to chhor do (alert)
 
 
@@ -36,20 +50,26 @@ def locked(fn):
     @functools.wraps(fn)
     def wrap(self, *a, **k):
         with self.lock:
+            self._activate()
             return fn(self, *a, **k)
     return wrap
 
 
 class Trader:
-    def __init__(self, cfg):
+    def __init__(self, cfg, tag="", path=None):
         self.cfg = cfg
         self.dry = cfg["DRY_RUN"]
-        self.lock = threading.RLock()
-        self.state = load_json(STATE_FILE, {})
+        self.tag = tag                     # "" = main MT5; "ECLASS" = E Class ka alag MT5
+        self.path = (cfg.get("MT5_PATH") if path is None else path) or ""
+        self.path = self.path.strip().strip('"')
+        self.f_state, self.f_wait, self.f_reg, self.f_count = (
+            _fname(f, tag) for f in (STATE_FILE, WAIT_FILE, REG_FILE, COUNT_FILE))
+        self.lock = _MT5_LOCK
+        self.state = load_json(self.f_state, {})
         self.session_log = []      # is session ke trades (DRY RUN mein bhi), GUI ke liye
-        self.waiting = load_json(WAIT_FILE, [])
-        self.register = load_json(REG_FILE, {})
-        self.counters = load_json(COUNT_FILE, {})
+        self.waiting = load_json(self.f_wait, [])
+        self.register = load_json(self.f_reg, {})
+        self.counters = load_json(self.f_count, {})
         for name in ("state", "register", "counters"):
             if not isinstance(getattr(self, name), dict):
                 setattr(self, name, {})
@@ -65,34 +85,61 @@ class Trader:
                 raise SystemExit("MetaTrader5 package failed to load ("
                                  + (MT5_IMPORT_ERROR or "not found") + "). Please send a screenshot of this error.")
             return
-        self._connect()
+        with self.lock:
+            if _ACTIVE[0] is not None and _ACTIVE[0] != self.path:
+                try:
+                    mt5.shutdown()
+                except Exception:
+                    pass
+                _ACTIVE[0] = None
+            self._connect()
 
-    def _connect(self):
+    def _activate(self):
+        """Do MT5 hon to: is Trader ke terminal se juro (doosre se jure the to switch)."""
+        if self.dry or mt5 is None or _ACTIVE[0] == self.path:
+            return
+        try:
+            mt5.shutdown()
+        except Exception:
+            pass
+        _ACTIVE[0] = None
+        try:
+            self._connect(switch=True)
+        except MT5NotReady as e:
+            if time.time() - getattr(self, "_act_warn", 0) > 120:      # 5 second wale loop mein log na bhare
+                self._act_warn = time.time()
+                log.warning("%s%s", f"[{self.tag} MT5] " if self.tag else "", e)
+
+    def _connect(self, switch=False):
         """MT5 se juro. Na jure to MT5NotReady (bot band nahi hota, thori dair baad dobara try)."""
         cfg = self.cfg
         kw = {}
-        if cfg["MT5_PATH"]:
-            kw["path"] = cfg["MT5_PATH"].strip().strip('"')
+        if self.path:
+            kw["path"] = self.path
             # Copy kiya hua MT5 folder portable chalta hai (data usi folder mein); band ho to bot khud khol deta hai.
             kw["portable"] = True
-        if cfg["MT5_LOGIN"]:
+        if cfg.get("MT5_LOGIN") and not self.tag:
             kw.update(login=int(cfg["MT5_LOGIN"]), password=cfg["MT5_PASSWORD"], server=cfg["MT5_SERVER"])
         if not mt5.initialize(**kw):
             self.connected = False
+            _ACTIVE[0] = None
             raise MT5NotReady(f"Could not connect to MT5: {mt5.last_error()}. Is the MT5 terminal open and logged in?")
         info = mt5.account_info()
         if info is None:
             self.connected = False
             raise MT5NotReady("MT5 is open but no trading account is logged in.")
-        self.connected = True
-        self._sym_cache = {}
+        _ACTIVE[0] = self.path
         demo = info.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO
         self.account_text = f"{info.login} ({'DEMO' if demo else 'REAL'}) {info.balance:.2f} {info.currency}"
+        if switch and self.connected and self.login == info.login:
+            return                                # do MT5 ke beech switch: sab wahi, log mat bharo
+        self.connected = True
+        self._sym_cache = {}
         if self.login is not None and self.login != info.login:
             log.warning("MT5 account changed: %s -> %s.", self.login, info.login)
         self.login = info.login
-        log.info("MT5 connected: account %s, balance %s %s, server %s",
-                 info.login, info.balance, info.currency, info.server)
+        log.info("MT5 connected%s: account %s, balance %s %s, server %s",
+                 f" ({self.tag} MT5)" if self.tag else "", info.login, info.balance, info.currency, info.server)
         if info.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
             log.warning("!!! THIS IS A REAL ACCOUNT. Test on demo first. !!!")
         self._fix_waiting_symbols()
@@ -150,7 +197,7 @@ class Trader:
 
     # ---------------- helpers ----------------
     def _save(self):
-        save_json(STATE_FILE, self.state, indent=2)
+        save_json(self.f_state, self.state, indent=2)
 
     def _rule(self, key, default):
         r = self.rules.rules if self.rules else {}
@@ -168,11 +215,11 @@ class Trader:
         """DFC-001, DFC-002, ECLASS-001 ..."""
         n = int(self.counters.get(prefix, 0)) + 1
         self.counters[prefix] = n
-        save_json(COUNT_FILE, self.counters)
+        save_json(self.f_count, self.counters)
         return f"{prefix}-{n:03d}"
 
     def _save_waiting(self):
-        save_json(WAIT_FILE, self.waiting, indent=2)
+        save_json(self.f_wait, self.waiting, indent=2)
 
     def broker_symbol(self, sym):
         cache = self.__dict__.setdefault("_sym_cache", {})
@@ -391,7 +438,7 @@ class Trader:
         if status in self.ALERT and not label.startswith("TEST"):
             num = f" #{r['num']}" if r.get("num") else ""
             alert(f"{label}{num}: {status}" + (f" ({note})" if note else ""), key=f"{label}:{status}", every=3600)
-        save_json(REG_FILE, self.register, indent=1)
+        save_json(self.f_reg, self.register, indent=1)
 
     def _set_meta(self, label, meta):
         """Signal ka channel, number, setup name, accuracy register mein."""
@@ -1244,7 +1291,7 @@ class Trader:
         if self.counters.get("_weekend_clean") == key:
             return
         self.counters["_weekend_clean"] = key
-        save_json(COUNT_FILE, self.counters)
+        save_json(self.f_count, self.counters)
         if self._rule("weekend_keep_signals", True):
             m = self._park_pending()
             log.warning("WEEKEND: %d pending signal(s) removed from MT5; %d signal(s) kept in WAITING for next week. "
@@ -1481,3 +1528,201 @@ class Trader:
         if mt5 and self.connected:
             mt5.shutdown()
             self.connected = False
+        _ACTIVE[0] = None
+
+
+class MultiTrader:
+    """Ek app, do MT5: har channel ka apna terminal (Settings: MT5_PATH_DFC / MT5_PATH_ECLASS).
+    Bahar se bilkul Trader jaisa: channel / label dekh kar sahi Trader ko kaam deta hai, checks sab par chalte hain.
+    Koi channel path na ho to sirf ek Trader (pehle jaisa)."""
+
+    CHANNELS = ("DFC", "ECLASS")
+
+    def __init__(self, cfg, env_get=None):
+        env_get = env_get or (lambda k: "")
+        clean = lambda p: (p or "").strip().strip('"')
+        paths = {ch: clean(env_get(f"MT5_PATH_{ch}")) for ch in self.CHANNELS}
+        main_path = clean(cfg.get("MT5_PATH")) or next((p for p in paths.values() if p), "")
+        self.lock = _MT5_LOCK
+        self.main = Trader(cfg, path=main_path)
+        self.traders = [self.main]
+        self.by_chan = {}
+        by_path = {main_path.lower(): self.main}
+        for ch, p in paths.items():
+            if not p or cfg["DRY_RUN"]:
+                continue
+            if p.lower() not in by_path:
+                by_path[p.lower()] = Trader(cfg, tag=ch, path=p)
+                self.traders.append(by_path[p.lower()])
+            self.by_chan[ch] = by_path[p.lower()]
+        if len(self.traders) > 1:
+            log.info("Two MT5 terminals: %s", ", ".join(
+                f"{t.tag or 'main'} -> {t.path or 'default'}" for t in self.traders))
+
+    # ---------- routing ----------
+    def for_channel(self, channel):
+        return self.by_chan.get(str(channel or "").upper(), self.main)
+
+    def for_label(self, label):
+        label = str(label or "")
+        for t in self.traders:
+            if label in t.register:
+                return t
+        return self.for_channel(label.rsplit("-", 1)[0] if "-" in label else "")
+
+    def _all(self, name, *a, only_up=False, **k):
+        out = []
+        up = getattr(self, "_up", None)
+        for t in self.traders:
+            if only_up and up is not None and len(self.traders) > 1 and t not in up:
+                continue
+            try:
+                out.append(getattr(t, name)(*a, **k))
+            except MT5NotReady:
+                raise
+            except Exception:
+                if len(self.traders) == 1:
+                    raise
+                log.exception("%s failed for %s MT5", name, t.tag or "main")
+                out.append(None)
+        return out
+
+    @staticmethod
+    def _sum(vals):
+        nums = [v for v in vals if isinstance(v, (int, float)) and not isinstance(v, bool)]
+        return sum(nums) if nums else (vals[0] if vals else None)
+
+    # channel wale
+    def next_label(self, prefix):
+        return self.for_channel(prefix).next_label(prefix)
+
+    def find_label(self, channel, *a, **k):
+        return self.for_channel(channel).find_label(channel, *a, **k)
+
+    def keep_only(self, channel, nums):
+        return self.for_channel(channel).keep_only(channel, nums)
+
+    def cancel_channel_pending(self, channel):
+        return self.for_channel(channel).cancel_channel_pending(channel)
+
+    def park_channel_pending(self, channel):
+        return self.for_channel(channel).park_channel_pending(channel)
+
+    def handle_command(self, cmd, reply_to=None, channel=None):
+        return self.for_channel(channel).handle_command(cmd, reply_to)
+
+    # label wale
+    def open_signal(self, sig, msg_id, *a, label=None, **k):
+        return self.for_label(label).open_signal(sig, msg_id, *a, label=label, **k)
+
+    def followup(self, label, *a, **k):
+        return self.for_label(label).followup(label, *a, **k)
+
+    def close_label(self, label):
+        return self.for_label(label).close_label(label)
+
+    def cancel_waiting(self, label):
+        return self.for_label(label).cancel_waiting(label)
+
+    # sab par
+    def ensure_connected(self):
+        """Har MT5 alag: jo terminal gaya hua hai us par checks ruk jate hain, doosra chalta rahe."""
+        oks = self._all("ensure_connected")
+        self._up = [t for t, ok in zip(self.traders, oks) if ok]
+        return bool(self._up)
+
+    def restore_friday_clean(self, lot_fn=None):
+        return self._sum(self._all("restore_friday_clean", lot_fn))
+
+    def close_all_bot(self):
+        return self._sum(self._all("close_all_bot"))
+
+    def today_trades(self):
+        rows = []
+        for v in self._all("today_trades"):
+            rows.extend(v or [])
+        return rows
+
+    def algo_ok(self):
+        with self.lock:
+            oks = []
+            for t in self.traders:
+                t._activate()
+                oks.append(t.algo_ok())
+            return all(oks)
+
+    def guarded(self, fn, *a, **k):
+        """Seedha mt5 use karne wala kaam (paper trades): main MT5 par, lock ke sath."""
+        with self.lock:
+            self.main._activate()
+            return fn(*a, **k)
+
+    def shutdown(self):
+        with self.lock:
+            for t in self.traders:
+                t.shutdown()
+
+    def __getattr__(self, name):
+        if name in ("main", "traders", "by_chan", "lock", "_up"):
+            raise AttributeError(name)
+        if name.startswith("check_"):                      # check_waiting, check_results ... sab Traders par
+            return lambda *a, **k: self._sum(self._all(name, *a, only_up=True, **k))
+        v = getattr(self.main, name)
+        if callable(v):                                    # test_trade, market_closed, news_active ...
+            def call(*a, **k):
+                with self.lock:
+                    self.main._activate()
+                    return v(*a, **k)
+            return call
+        return v
+
+    # ---------- GUI / sync ke liye mila hua data ----------
+    @property
+    def register(self):
+        if len(self.traders) == 1:
+            return self.main.register
+        reg = {}
+        for t in self.traders:
+            reg.update(t.register)
+        return reg
+
+    @property
+    def waiting(self):
+        if len(self.traders) == 1:
+            return self.main.waiting
+        return [w for t in self.traders for w in t.waiting]
+
+    @property
+    def session_log(self):
+        if len(self.traders) == 1:
+            return self.main.session_log
+        return [x for t in self.traders for x in t.session_log]
+
+    @property
+    def connected(self):
+        return all(t.connected for t in self.traders)
+
+    @property
+    def account_text(self):
+        if len(self.traders) == 1:
+            return self.main.account_text
+        return "  |  ".join(f"{t.tag or next((c for c, x in self.by_chan.items() if x is t), 'main')}: "
+                            f"{t.account_text}" for t in self.traders)
+
+    @property
+    def rules(self):
+        return self.main.rules
+
+    @rules.setter
+    def rules(self, v):
+        for t in self.traders:
+            t.rules = v
+
+    @property
+    def news(self):
+        return getattr(self.main, "news", None)
+
+    @news.setter
+    def news(self, v):
+        for t in self.traders:
+            t.news = v
