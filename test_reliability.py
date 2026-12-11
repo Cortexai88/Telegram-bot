@@ -593,6 +593,28 @@ def backup_roundtrip_encrypted():
     assert backup.snapshot(src)[1] == h, "hash stable"
 
 
+@test
+def five_layers_two_at_start_and_retry_keeps_full_lot():
+    """User 11 Dec: 5 layers, 2 zone ke start par, lot 0.1 = 5 x 0.02. Reject ke baad retry poore 0.1 se (pehle 0.02)."""
+    f = FakeMT5(price=3700.0)
+    t = fresh(f, layers_by_channel={"DFC": 5}, layers_at_start={"DFC": 2})
+    assert t._split("XAUUSD", 0.1, 4) == [0.03, 0.03, 0.02, 0.02]
+    assert t._layer_prices("DFC", 3675.0, 3669.0, 5) == [3675.0, 3675.0, 3673.0, 3671.0, 3669.0]
+    sig = Signal(symbol="XAUUSD", side="BUY", order_kind="LIMIT", entry=3675.0, entry_range=(3669.0, 3675.0),
+                 sl=3658.0, tps=[3680.0])
+    f.reject = True
+    t.open_signal(sig, 21, lot=0.1, label="DFC-030", meta={"channel": "DFC", "num": 134})
+    assert t.waiting and t.waiting[0]["lot"] == 0.1, t.waiting
+    f.reject = False
+    f.sent.clear()
+    t.waiting[0]["retry_after"] = 0
+    t.check_waiting()
+    vols = [r["volume"] for r in f.sent if r["action"] == f.TRADE_ACTION_PENDING]
+    prices = [r["price"] for r in f.sent if r["action"] == f.TRADE_ACTION_PENDING]
+    assert vols == [0.02] * 5 and abs(sum(vols) - 0.1) < 1e-9, vols
+    assert prices == [3675.0, 3675.0, 3673.0, 3671.0, 3669.0], prices
+
+
 if __name__ == "__main__":
     bad = 0
     for fn in TESTS:

@@ -58,6 +58,7 @@ DEFAULT_RULES = {
     "unplace_beyond_pips": 0,     # e.g. 150 = pending laga tha aur market itna door gaya to delete, wapas WAITING
     "layers": 1,                  # zone mein kitni entries (1 = ek trade near edge par)
     "layers_by_channel": {},      # e.g. {"ECLASS": 4, "DFC": 4}
+    "layers_at_start": {},        # e.g. {"DFC": 2}: itni layers zone ke start (near edge) par, baaqi zone mein
     "layer_tp": "each",           # each = har layer ka TP uski entry se; common = sab ka ek TP
     "tp_from": "entry",           # TP pips kahan se: entry / zone_end (channel jaisa, zone ki door wali edge)
     "max_zone_pips": 200,         # is se bara zone = signal mein typo, skip + alert
@@ -159,7 +160,9 @@ class Rules:
         for ch in labels:
             n = os.getenv(f"LAYERS_{ch}", "").strip() or (r.get("layers_by_channel") or {}).get(ch, r.get("layers", 1))
             lot = os.getenv(f"LOT_{ch}", "").strip() or os.getenv("FIXED_LOT", "")
-            lay.append(f"{name.get(ch, ch)}: {n} layer(s), lot {lot}")
+            k = (r.get("layers_at_start") or {}).get(ch)
+            lay.append(f"{name.get(ch, ch)}: {n} layer(s){f' ({k} at zone start)' if k and str(n) not in ('1', '') else ''}"
+                       f", lot {lot}")
         miss = r.get("miss_pips_by_channel") or {}
         out = [
             ("Entry", f"Zone {r.get('zone_entry')} edge. " + " · ".join(lay)),
