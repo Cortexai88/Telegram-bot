@@ -25,7 +25,7 @@ if "--swaptest" in sys.argv:
 if "--selftest" in sys.argv:
     # CI check: exe ke andar zaroori packages hain ya nahi. Natija selftest.txt mein.
     _out = []
-    for _m in ("MetaTrader5", "numpy", "telethon", "customtkinter", "dotenv", "certifi", "qrcode"):
+    for _m in ("MetaTrader5", "numpy", "telethon", "customtkinter", "dotenv", "certifi", "qrcode", "neonize.client"):
         try:
             __import__(_m)
             _out.append(f"OK {_m}")
@@ -84,6 +84,7 @@ from cloudsync import CloudSync
 from news import News
 from storage import load_json, save_json
 from version import VERSION
+from wa_reader import WhatsAppReader, TITLE as WA_TITLE
 
 # ---------- Theme ----------
 BG = "#0d1117"
@@ -133,6 +134,23 @@ class BotEngine:
         # Channel messages EK EK kar ke, aane ki tarteeb mein (signal pehle, phir uska "#36 invalid").
         self.msg_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="msg")
         self.check_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="checks")
+        self.process = None              # _run() ka message handler (WhatsApp bhi isi se guzarta hai)
+        self.wa_queue = []               # bot abhi tayyar nahi: WhatsApp messages yahan intezar karein
+
+    def wa_message(self, text, sid, edited=False):
+        """WhatsApp channel (E Class) ka message: bilkul Telegram message ki tarah process."""
+        if edited:
+            p = parse(text, {})
+            if not (isinstance(p, Signal) and is_complete(p) and signal_number(text)):
+                return
+        mid = f"wa{sid}" + (f"e{int(time.time())}" if edited else "")
+        when = dt.datetime.now(dt.timezone.utc)
+        proc = self.process
+        if proc is None:
+            self.wa_queue.append((text, mid, when))
+            log.warning("WhatsApp message kept until the bot is running (%d waiting).", len(self.wa_queue))
+            return
+        self.msg_pool.submit(proc, text, mid, WA_TITLE, None, when, False)
 
     def status_text(self):
         """Telegram ka asal haal (client andar se reconnect kar raha ho to 'Connected' mat dikhao)."""
@@ -243,6 +261,7 @@ class BotEngine:
     def _cleanup(self):
         """Purana Telegram client poori tarah band karo, taake us ke background kaam
         band loop par na chalein ("Event loop is closed" error isi se aata tha)."""
+        self.process = None
         client, self.client = self.client, None
         if client is not None:
             try:
@@ -528,6 +547,11 @@ class BotEngine:
             except Exception:
                 log.exception("Error while processing message")
 
+        self.process = process
+        while self.wa_queue:                     # bot band tha jab WhatsApp message aaya
+            t, mid, w = self.wa_queue.pop(0)
+            self.msg_pool.submit(process, t, mid, WA_TITLE, None, w, False)
+
         @self.client.on(events.NewMessage(chats=chats))
         async def on_msg(event):
             text = event.raw_text or ""
@@ -700,6 +724,7 @@ SETTINGS = [  # (key, label, type, hint)
     ("RISK_PERCENT", "Risk %", "text", "0 = use fixed lot above"),
     ("MAX_TPS", "Trades per signal (TPs)", "text", "One trade per TP"),
     ("SYMBOL_SUFFIX", "Symbol suffix", "text", "Leave empty for XAUUSD"),
+    ("WA_CHANNEL", "WhatsApp channel (E Class)", "text", "Empty = auto (channel name has 'class'). Or paste the channel link"),
     ("MT5_PATH", "MT5 terminal path", "text", "Empty = default MT5. e.g. C:\\MT5-DFC\\terminal64.exe"),
     ("MT5_PATH_DFC", "DFC MT5 path (2nd MT5)", "text", "Empty = MT5 above. e.g. C:\\MT5-DFC\\terminal64.exe"),
     ("MT5_PATH_ECLASS", "E Class MT5 path (2nd MT5)", "text", "Empty = MT5 above. e.g. C:\\MT5-ECLASS\\terminal64.exe"),
@@ -770,6 +795,8 @@ class App:
         threading.Thread(target=self._rows_worker, daemon=True).start()
         self.sync = CloudSync(self, bot.BASE_DIR)
         self.sync.start()
+        self.wa = WhatsAppReader(bot.BASE_DIR, self.engine.wa_message, self.sync.history)
+        self.wa.start()
         # Settings poori hon to window khulte hi bot khud start (PC/VPS restart ke baad kaam aata hai)
         if env("AUTO_START", "true").lower() == "true" and env("TG_API_ID").isdigit() \
                 and env("TG_API_HASH") and env("TG_CHANNELS") and os.path.exists("tg_session.session"):

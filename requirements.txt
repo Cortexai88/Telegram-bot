@@ -4,3 +4,4 @@ MetaTrader5>=5.0.45; platform_system == "Windows"
 customtkinter>=5.2
 certifi>=2024.2.2
 qrcode>=7.4
+neonize==0.12.4
