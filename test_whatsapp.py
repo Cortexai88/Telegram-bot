@@ -103,6 +103,11 @@ try:
     threading.Thread(target=reconnect).start()
     res = r2.pair("923001112223")
     check("pair: stale -> reconnect then code", c.stopped == 1 and c2.paired == "923001112223" and res == "code ABCD1234")
+    bf = []
+    r2.on_backfill = lambda t, sid, since: bf.append(sid)
+    r2.client = c
+    res = r2.backfill({11, 13}, None)
+    check("backfill only chosen ids", bf == [11, 13] and res.startswith("2 "))
     check("pair: bad number", r2.pair("12").startswith("failed") and r2.info()["error"])
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
