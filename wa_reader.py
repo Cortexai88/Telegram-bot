@@ -70,6 +70,7 @@ class WhatsAppReader:
         self.code_time = 0
         self.pair_err = ""
         self.qr = None
+        self.qr_time = 0
         self.channel = ""           # channel ka naam
         self.channels_seen = []     # follow kiye hue channels (agar E Class na mile)
         self.last_msg = ""
@@ -80,6 +81,8 @@ class WhatsAppReader:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._logged_out = False
+        self._quick = False                 # pairing ke liye foran naya connection
+        self._fresh = threading.Event()     # naye connection ka pehla QR aa gaya (pairing ho sakti hai)
         st = load_json(os.path.join(base_dir, STATE_FILE), {}) or {}
         self.last_id = int(st.get("last") or 0)
         self.texts = {int(k): v for k, v in (st.get("texts") or {}).items()}
@@ -103,12 +106,20 @@ class WhatsAppReader:
 
     def stop(self):
         self._stop.set()
-        c = self.client
-        if c is not None:
-            try:
-                c.stop()
-            except Exception:
-                pass
+        self._stop_client(self.client)
+
+    @staticmethod
+    def _stop_client(c):
+        if c is None:
+            return
+        try:
+            c._stop_finalizer.detach()   # warna GC baad mein usi naam wala NAYA client band kar deta
+        except Exception:
+            pass
+        try:
+            c.stop()
+        except Exception:
+            pass
 
     def info(self):
         """status.json ke liye."""
@@ -141,6 +152,20 @@ class WhatsAppReader:
                 return "already linked"
         except Exception:
             pass
+        try:
+            fresh = c.is_connected() and self.qr_time and time.time() - self.qr_time < 60
+        except Exception:
+            fresh = False
+        if not fresh:
+            # QR ka waqt khatam ho chuka (WhatsApp ~2-3 minute baad connection band kar deta hai): naya connection
+            log.info("WhatsApp: new connection for the link code...")
+            self._fresh.clear()
+            self._quick = True
+            self._stop_client(c)
+            if not self._fresh.wait(60):
+                return "failed: could not reach WhatsApp, try again"
+            c = self.client
+            time.sleep(1)
         from neonize.utils.enum import ClientType, ClientName
         try:
             code = c.PairPhone(phone, True, ClientName.WINDOWS, ClientType.CHROME)
@@ -161,10 +186,7 @@ class WhatsAppReader:
                 c.logout()
             except Exception:
                 pass
-            try:
-                c.stop()
-            except Exception:
-                pass
+            self._stop_client(c)
         return "ok, new code in ~30 seconds"
 
     # ---------- connection ----------
@@ -195,6 +217,8 @@ class WhatsAppReader:
 
             def on_qr(_c, data):
                 self.qr = data.decode() if isinstance(data, bytes) else str(data)
+                self.qr_time = time.time()
+                self._fresh.set()
                 if not str(self.status).startswith("Enter code"):
                     self.status = "Login needed"
 
@@ -211,10 +235,7 @@ class WhatsAppReader:
                 log.warning("WhatsApp logged out (%s).", getattr(ev, "Reason", ""))
                 alerts.alert("WhatsApp got logged out. E Class WhatsApp signals are NOT being read. "
                              "Open the dashboard and link again (code).", key="walogout", every=3600)
-                try:
-                    _c.stop()
-                except Exception:
-                    pass
+                self._stop_client(_c)
 
             def on_pair(_c, ev):
                 log.info("WhatsApp linked (pair status).")
@@ -251,9 +272,10 @@ class WhatsAppReader:
                     except OSError:
                         pass
                 self.status = "Logged out"
-            else:
+            elif not self._quick:
                 self.status = "Reconnecting..."
-            self._stop.wait(20)
+            self._stop.wait(1 if self._quick else 20)
+            self._quick = False
         self.status = "Off"
 
     def _find_channel(self):
