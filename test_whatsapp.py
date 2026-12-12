@@ -32,6 +32,13 @@ class FakeClient:
         self.msgs = []
         self.is_logged_in = False
         self.paired = None
+        self.stopped = 0
+
+    def is_connected(self):
+        return True
+
+    def stop(self):
+        self.stopped += 1
 
     def get_newsletter_messages(self, jid, count, before):
         return list(self.msgs)
@@ -81,8 +88,21 @@ try:
     r2._poll()
     check("live + poll no double", got2 == [13, 14])
 
+    import threading, time
+    r2.qr_time = time.time()
     check("pair: Pakistan 03xx -> 92", r2.pair("0300-1234567") == "code ABCD1234" and c.paired == "923001234567")
     check("pair: code in status", r2.info()["code"] == "ABCD1234")
+    # QR purana (connection band): pehle naya connection, phir code
+    r2.qr_time = time.time() - 600
+    c2 = FakeClient()
+    def reconnect():
+        time.sleep(0.3)
+        r2.client = c2
+        r2.qr_time = time.time()
+        r2._fresh.set()
+    threading.Thread(target=reconnect).start()
+    res = r2.pair("923001112223")
+    check("pair: stale -> reconnect then code", c.stopped == 1 and c2.paired == "923001112223" and res == "code ABCD1234")
     check("pair: bad number", r2.pair("12").startswith("failed") and r2.info()["error"])
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
