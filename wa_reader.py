@@ -60,10 +60,11 @@ def invite_key(s):
 
 
 class WhatsAppReader:
-    def __init__(self, base_dir, on_message, history=None):
+    def __init__(self, base_dir, on_message, history=None, on_backfill=None):
         """on_message(text, server_id, edited) -> app ke Telegram wale rastay se process."""
         self.base = base_dir
         self.on_message = on_message
+        self.on_backfill = on_backfill
         self.history = history if history is not None else {}
         self.status = "Off"
         self.code = None            # pairing code (8 akhar)
@@ -176,6 +177,22 @@ class WhatsAppReader:
         log.warning("WhatsApp link code: %s (phone: WhatsApp > Linked devices > Link a device > "
                     "Link with phone number instead)", code)
         return f"code {code}"
+
+    def backfill(self, ids, since):
+        """Purane channel messages (server id list, khaali = sab) backfill ki tarah: jo zone 'since' ke baad
+        trigger / TP ho chuka woh skip, baaqi WAITING. on_backfill(text, sid, since)."""
+        c, jid = self.client, self.jid
+        if c is None or jid is None:
+            return "failed: WhatsApp not linked"
+        msgs = []
+        for m in c.get_newsletter_messages(jid, 60, 0):
+            sid, t = int(m.MessageServerID or 0), message_text(m.Message)
+            if sid and t and (not ids or sid in ids):
+                msgs.append((sid, t))
+        msgs.sort()
+        for sid, t in msgs:
+            self.on_backfill(t, sid, since)
+        return f"{len(msgs)} WhatsApp message(s) checked"
 
     def relink(self):
         """Purana login hata kar naya (dashboard 'Re-link')."""

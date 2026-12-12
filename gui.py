@@ -137,6 +137,14 @@ class BotEngine:
         self.process = None              # _run() ka message handler (WhatsApp bhi isi se guzarta hai)
         self.wa_queue = []               # bot abhi tayyar nahi: WhatsApp messages yahan intezar karein
 
+    def wa_backfill(self, text, sid, since):
+        """Purana WhatsApp message: Telegram backfill jaisa (entry/TP 'since' ke baad lag chuka ho to skip)."""
+        proc = self.process
+        if proc is None:
+            log.warning("WhatsApp backfill skipped: bot not running.")
+            return
+        self.msg_pool.submit(proc, text, f"wa{sid}", WA_TITLE, None, since, True)
+
     def wa_message(self, text, sid, edited=False):
         """WhatsApp channel (E Class) ka message: bilkul Telegram message ki tarah process."""
         if edited:
@@ -795,7 +803,7 @@ class App:
         threading.Thread(target=self._rows_worker, daemon=True).start()
         self.sync = CloudSync(self, bot.BASE_DIR)
         self.sync.start()
-        self.wa = WhatsAppReader(bot.BASE_DIR, self.engine.wa_message, self.sync.history)
+        self.wa = WhatsAppReader(bot.BASE_DIR, self.engine.wa_message, self.sync.history, self.engine.wa_backfill)
         self.wa.start()
         # Settings poori hon to window khulte hi bot khud start (PC/VPS restart ke baad kaam aata hai)
         if env("AUTO_START", "true").lower() == "true" and env("TG_API_ID").isdigit() \

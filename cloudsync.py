@@ -464,6 +464,10 @@ class CloudSync:
             return f"checking earlier signals ({value or 'today'}{'h' if value else ''})"
         if cmd == "wa_pair":               # WhatsApp link: phone number -> 8 akhar ka code
             return self.app.wa.pair(value)
+        if cmd == "wa_backfill":           # "2484,2500@144" = yeh WhatsApp messages, pichle 144 ghante se check
+            ids, _, hrs = str(value or "").partition("@")
+            since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=float(hrs or 120))
+            return self.app.wa.backfill({int(x) for x in ids.split(",") if x.strip().isdigit()}, since)
         if cmd == "wa_relink":             # WhatsApp ka purana login hata kar naya code
             return self.app.wa.relink()
         if cmd == "rules_refresh":
