@@ -179,6 +179,7 @@ nav button.on{color:var(--gold2);background:#e8b84a14}
       <h2>Status</h2>
       <div class="grid" id="cards"></div>
       <div id="qrbox"></div>
+      <div id="wabox"></div>
       <div id="newsbox"></div>
       <h2>Today's trades</h2>
       <div class="list" id="today"></div>
@@ -334,6 +335,35 @@ async function loadQr(){
   const c = $('qrc').getContext('2d'); c.fillStyle = '#fff'; c.fillRect(0, 0, n*px, n*px); c.fillStyle = '#000';
   q.matrix.forEach((row, y) => [...row].forEach((v, x) => { if (v === '1') c.fillRect(x*px, y*px, px, px); }));
 }
+let waHtml = '', waFast = null;
+function waFastLoad(){ clearInterval(waFast); let n = 0; waFast = setInterval(() => { load(); if (++n > 45){ clearInterval(waFast); waHtml = ''; } }, 4000); }
+function renderWa(w){
+  const box = $('wabox');
+  let h = '';
+  if (w){
+    const st = String(w.status || '');
+    const head = (c, t) => `<div class="card" style="margin-top:10px;border-color:${c}"><div class="k"><span class="ci" style="background:#25d36622;color:#25d366">✆</span>${t}</div>`;
+    if (st === 'Connected' && w.channel){
+      h = head('#25d36655', 'WhatsApp: connected') + `<div class="d" style="margin-top:6px">Reading <b>${esc(w.channel)}</b>${w.last_msg ? '<br>Last: ' + esc(w.last_msg) : ''}</div>
+        <button class="sm" id="warelink" style="margin-top:8px">Link again</button></div>`;
+    } else if (w.code){
+      h = head('#25d366', 'WhatsApp: enter this code on your phone') + `<div style="font:700 34px/1.2 ui-monospace,monospace;letter-spacing:4px;text-align:center;margin:12px 0;color:#25d366">${esc(String(w.code).replace(/^(.{4})(.{4})$/, '$1-$2'))}</div>
+        <div class="d">Phone: WhatsApp &gt; ⋮ / Settings &gt; <b>Linked devices</b> &gt; <b>Link a device</b> &gt; <b>Link with phone number instead</b> &gt; type the code.</div></div>`;
+    } else if (/Login needed|Logged out|Enter code/.test(st)){
+      h = head('#fbbf24', st === 'Logged out' ? 'WHATSAPP LOGGED OUT: E Class signals not read' : 'WhatsApp login (for E Class signals)') + `<div class="d" style="margin-top:6px">Your WhatsApp number (the phone that follows the E Class channel):</div>
+        <input id="waphone" inputmode="tel" placeholder="e.g. 923001234567" style="width:100%;margin-top:8px" value="${esc(store.get('wa_phone'))}">
+        <button class="b-gold" id="wago" style="width:100%;margin-top:8px">Get WhatsApp code</button>${w.error ? `<div class="d" style="color:var(--red);margin-top:6px">${esc(w.error)}</div>` : ''}</div>`;
+    } else if (st === 'Channel not found'){
+      h = head('#fbbf24', 'WhatsApp: E Class channel not found') + `<div class="d" style="margin-top:6px">Follow the E Class channel in WhatsApp on your phone. Followed now: ${esc((w.followed || []).join(', ') || 'none')}</div></div>`;
+    } else {
+      h = head('#8a94a655', 'WhatsApp: ' + esc(st || 'Off')) + `</div>`;
+    }
+  }
+  if (h === waHtml) return;
+  waHtml = h; box.innerHTML = h;
+  const g = $('wago'); if (g) g.onclick = () => { const v = $('waphone').value.trim(); if (!v) return; store.set('wa_phone', v); sendCmd('wa_pair', v); g.textContent = 'Getting code (~30 sec)...'; g.disabled = true; waFastLoad(); };
+  const r = $('warelink'); if (r) r.onclick = () => { if (confirm('Unlink WhatsApp and link again?')) { sendCmd('wa_relink'); waFastLoad(); } };
+}
 function startQr(){ clearInterval(qrTimer); qrTimer = setInterval(loadQr, 3000); loadQr(); }
 
 async function load(){
@@ -367,6 +397,7 @@ async function load(){
   const tgBad = s.running === false || (s.running && s.telegram && s.telegram !== 'Connected') ? `<div class="card" style="margin-top:10px;border-color:#f87171;background:#f8717118"><div class="k"><span class="ci ci-news">${ICON.news}</span>${s.running ? 'TELEGRAM NOT CONNECTED' : 'BOT IS STOPPED'}</div><div class="v" style="color:var(--red)">New signals are not being received</div><div class="d">${esc(s.telegram || 'Open the app on the VPS and press Start')}</div></div>` : '';
   const al = (s.alerts || []).slice().reverse().slice(0, 5);
   const alBox = al.length ? `<div class="card" style="margin-top:10px;border-color:#fbbf2455"><div class="k"><span class="ci ci-news">${ICON.news}</span>Alerts</div>${al.map(a => `<div class="d" style="margin-top:6px"><b>${esc(a.time.slice(11))}</b> ${esc(a.msg)}</div>`).join('')}</div>` : '';
+  renderWa(s.whatsapp);
   if (/login/i.test(String(s.telegram || '')) || !s.running) startQr(); else { clearInterval(qrTimer); $('qrbox').innerHTML = ''; }
   $('newsbox').innerHTML = tgBad + algo + alBox + (nn ? `<div class="card" style="margin-top:10px;border-color:#f8717155"><div class="k"><span class="ci ci-news">${ICON.news}</span>NEWS NOW</div><div class="v" style="color:var(--red)">${esc(nn)}</div><div class="d">New orders paused, pending orders removed</div></div>`
     : nx ? `<div class="card" style="margin-top:10px"><div class="k"><span class="ci ci-news">${ICON.news}</span>Next high-impact news</div><div class="v">${esc(nx.title || nx[0] || '')}</div><div class="d">${esc(nx.time || nx.date || nx[1] || '')}</div></div>` : '');

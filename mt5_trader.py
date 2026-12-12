@@ -283,10 +283,11 @@ class Trader:
             return [total]
         step = mt5.symbol_info(sym).volume_step if mt5 else 0.01
         minv = mt5.symbol_info(sym).volume_min if mt5 else 0.01
-        each = int(total / n / step) * step
-        if each < minv:                   # lot itna chhota ke split nahi ho sakta
+        units = int(round(total / step))            # poora lot step mein (0.1 = 10 x 0.01)
+        if units < n or step * (units // n) < minv - 1e-9:   # lot itna chhota ke split nahi ho sakta
             return [total]
-        return [round(each, 2)] * n
+        base, extra = divmod(units, n)              # baqi pehli layers mein: 0.1 / 4 = 0.03+0.03+0.02+0.02
+        return [round((base + (1 if i < extra else 0)) * step, 2) for i in range(n)]
 
     def _send(self, req):
         if self.dry:
@@ -697,7 +698,7 @@ class Trader:
             near, far = (hi, lo) if buy else (lo, hi)
             llots = self._split(sym, total, n_lay)
             n_lay = len(llots)
-            prices = [round(near + (far - near) * i / (n_lay - 1), 2) for i in range(n_lay)] if n_lay > 1 else [near]
+            prices = self._layer_prices(meta.get("channel"), near, far, n_lay)
             each = str(self._rule("layer_tp", "each")).lower() == "each"
             orders = []
             for lt, lp in zip(llots, prices):
@@ -709,7 +710,7 @@ class Trader:
             log.info("%s: %d layers %s, lot %s each.", label, len(orders), prices, llots[0])
 
         tickets = []
-        for i, (lot, tp, okind, oprice) in enumerate(orders, 1):
+        for i, (olot, tp, okind, oprice) in enumerate(orders, 1):
             if okind == "MARKET":
                 otype = (mt5.ORDER_TYPE_BUY if sig.side == "BUY" else mt5.ORDER_TYPE_SELL) if mt5 else sig.side
                 action = mt5.TRADE_ACTION_DEAL if mt5 else "DEAL"
@@ -718,7 +719,7 @@ class Trader:
                 otype = getattr(mt5, name) if mt5 else name
                 action = mt5.TRADE_ACTION_PENDING if mt5 else "PENDING"
             req = {
-                "action": action, "symbol": sym, "volume": lot, "type": otype,
+                "action": action, "symbol": sym, "volume": olot, "type": otype,
                 "price": oprice, "deviation": self.cfg["SLIPPAGE_POINTS"],
                 "magic": self.cfg["MAGIC"], "comment": f"{label}-TP{i}"[:31],
                 "type_time": mt5.ORDER_TIME_GTC if mt5 else 0,
@@ -733,7 +734,7 @@ class Trader:
             if t:
                 tickets.append(t)
             self.session_log.append({
-                "label": label, "time": time.strftime("%H:%M:%S"), "symbol": sym, "side": sig.side, "lot": lot,
+                "label": label, "time": time.strftime("%H:%M:%S"), "symbol": sym, "side": sig.side, "lot": olot,
                 "price": oprice, "sl": sig.sl, "tp": tp,
                 "status": ("DRY RUN" if self.dry else "OPEN") if t else "FAIL"})
         if tickets:
@@ -751,7 +752,7 @@ class Trader:
             # key = label (har channel ke message number alag hote hain: DFC #5123 aur ECLASS #5123 takra jate the)
             self.state[label] = {"symbol": sym, "entry": price, "tickets": tickets, "side": sig.side,
                                        "tp1": first_tp, "pending": kind != "MARKET", "label": label,
-                                       "near_seen": False, "lot": lot, "msg_id": msg_id, "login": self.login,
+                                       "near_seen": False, "lot": total, "msg_id": msg_id, "login": self.login,
                                        "sig": __import__("dataclasses").asdict(sig)}
             self._save()
 
@@ -764,6 +765,19 @@ class Trader:
                              "retry_after": time.time() + 60, "_seen": time.time()})
         self._save_waiting()
         self._reg(label, "WAITING", sig, sym, note)
+
+    def _layer_prices(self, channel, near, far, n):
+        """Layers ki entries. 'layers_at_start' {"DFC": 2}: pehli itni layers zone ke start (near edge) par,
+        baaqi zone mein barabar faasle par far edge tak. 5 layers, 2 start par: near, near, 1/3, 2/3, far."""
+        if n <= 1:
+            return [round(near, 2)]
+        k = (self._rule("layers_at_start", {}) or {}).get(channel or "", 1)
+        try:
+            k = max(1, min(n - 1, int(k)))
+        except (TypeError, ValueError):
+            k = 1
+        rest = n - k                                  # near ke baad baaqi layers, aakhri far edge par
+        return [round(near, 2)] * k + [round(near + (far - near) * j / rest, 2) for j in range(1, rest + 1)]
 
     def _layers(self, channel):
         """Kitni layers: rules 'layers_by_channel' {"ECLASS": 4}, warna 'layers' (1 = ek hi trade)."""

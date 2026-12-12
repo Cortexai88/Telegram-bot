@@ -1,5 +1,5 @@
 {
-  "version": 13,
+  "version": 14,
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -122,9 +122,13 @@
   },
   "tp_from": "zone_end",
   "layers_by_channel": {
-    "ECLASS": 4,
-    "DFC": 4
+    "ECLASS": 5,
+    "DFC": 5
   },
   "layer_tp": "each",
-  "unplace_beyond_pips": 150
+  "unplace_beyond_pips": 150,
+  "layers_at_start": {
+    "ECLASS": 2,
+    "DFC": 2
+  }
 }

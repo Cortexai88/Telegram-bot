@@ -63,7 +63,7 @@ jobs:
 
       - name: Symbol + reliability tests (fake MT5)
         if: steps.ver.outputs.exists == 'false'
-        run: python test_symbols.py && python test_reliability.py
+        run: python test_symbols.py && python test_reliability.py && python test_whatsapp.py
 
       - name: Build exe
         if: steps.ver.outputs.exists == 'false'
@@ -73,6 +73,7 @@ jobs:
           --version-file version_info.txt
           --add-data ".env.example;." --collect-data customtkinter --hidden-import qrcode
           --collect-all MetaTrader5 --hidden-import MetaTrader5 --hidden-import numpy
+          --collect-all neonize --collect-all magic --collect-all phonenumbers
           --collect-data certifi --hidden-import certifi
           --exclude-module unittest --exclude-module pydoc
           gui.py

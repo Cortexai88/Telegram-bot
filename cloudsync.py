@@ -199,6 +199,7 @@ class CloudSync:
             "rules_text": a.rules.summary(),
             "paper": self._paper(),
             "shell": {"allowed": remote_shell.allowed(), "last": self.shell.last},
+            "whatsapp": a.wa.info() if getattr(a, "wa", None) else None,
         }
 
     def _paper(self):
@@ -461,6 +462,10 @@ class CloudSync:
                 return "bot is off"
             e.backfill(value or None)
             return f"checking earlier signals ({value or 'today'}{'h' if value else ''})"
+        if cmd == "wa_pair":               # WhatsApp link: phone number -> 8 akhar ka code
+            return self.app.wa.pair(value)
+        if cmd == "wa_relink":             # WhatsApp ka purana login hata kar naya code
+            return self.app.wa.relink()
         if cmd == "rules_refresh":
             a.rules.refresh(force=True)
             return f"rules v{a.rules.version} load"
