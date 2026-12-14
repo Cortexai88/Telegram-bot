@@ -448,14 +448,16 @@ class Trader:
         self.register[label] = r
 
     @locked
-    def find_label(self, channel, num, days=14, exclude=None):
-        """Channel follow-up '#28 GOLD' / 'XAUUSD:17' -> hamara label (DFC-005). Number 14 din tak valid."""
+    def find_label(self, channel, num, days=14, exclude=None, side=None):
+        """Channel follow-up '#28 GOLD' / 'XAUUSD:17' -> hamara label (DFC-005). Number 14 din tak valid.
+        side diya ho to sirf usi direction (BUY/SELL) wala signal."""
         if not channel or not num:
             return None
         cut = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - days * 86400))
         hits = [r for r in self.register.values() if isinstance(r, dict) and r.get("channel") == channel
                 and str(r.get("num")) == str(num) and str(r.get("created", "")) >= cut
-                and r.get("status") not in ("DUPLICATE", "SKIP", "FAIL", "UPDATED") and r.get("label") != exclude]
+                and r.get("status") not in ("DUPLICATE", "SKIP", "FAIL", "UPDATED") and r.get("label") != exclude
+                and (not side or not r.get("side") or r.get("side") == side)]
         hits.sort(key=lambda r: r.get("created", ""))
         return hits[-1]["label"] if hits else None
 
@@ -555,7 +557,14 @@ class Trader:
             self._reg(label, "SKIP", sig, None, "symbol not found")
             return
         if not from_waiting and meta.get("num"):
-            old = self.find_label(meta.get("channel"), meta.get("num"), exclude=label)   # khud ko nahi
+            # Sirf same direction wala purana signal. Channel kabhi naye SELL ko purane BUY ka number de deta hai
+            # (DFC #149, 14 Dec): ulti direction = alag signal, purana cancel nahi hota.
+            old = self.find_label(meta.get("channel"), meta.get("num"), exclude=label, side=sig.side)
+            other = self.find_label(meta.get("channel"), meta.get("num"), exclude=label)
+            if other and other != old:
+                log.warning("%s: #%s %s but %s is #%s %s. Different direction = separate signal, both kept.",
+                            label, meta.get("num"), sig.side, other, meta.get("num"),
+                            (self.register.get(other) or {}).get("side"))
             o = self.register.get(old) or {}
             oz, nz = o.get("zone"), sig.entry_range
             ost = str(o.get("status", ""))

@@ -615,6 +615,38 @@ def five_layers_two_at_start_and_retry_keeps_full_lot():
     assert prices == [3675.0, 3675.0, 3673.0, 3671.0, 3669.0], prices
 
 
+@test
+def same_number_opposite_side_is_new_signal():
+    """DFC 14 Dec: BUY #149 WAITING, phir SELL bhi '#149' (typo) aaya. Pehle BUY cancel ho gaya aur TP2 miss."""
+    f = FakeMT5(price=3700.0)
+    t = fresh(f)
+    buy = Signal(symbol="XAUUSD", side="BUY", order_kind="LIMIT", entry=3665.2, entry_range=(3659.7, 3665.2),
+                 sl=3650.7, tps=[3667.7])
+    sell = Signal(symbol="XAUUSD", side="SELL", order_kind="LIMIT", entry=3725.0, entry_range=(3725.0, 3727.5),
+                  sl=3743.5, tps=[3717.0])
+    t.open_signal(buy, 40, label="DFC-053", meta={"channel": "DFC", "num": 149})
+    t.open_signal(sell, 41, label="DFC-055", meta={"channel": "DFC", "num": 149})
+    st = {k: t.register[k]["status"] for k in ("DFC-053", "DFC-055")}
+    assert st["DFC-053"] in ("WAITING", "PENDING") and st["DFC-055"] in ("WAITING", "PENDING"), st
+    t.open_signal(sell, 42, label="DFC-056", meta={"channel": "DFC", "num": 149})     # repost of the SELL
+    assert t.register["DFC-056"]["status"] == "DUPLICATE", t.register["DFC-056"]
+    assert t.register["DFC-053"]["status"] in ("WAITING", "PENDING")
+
+
+@test
+def same_number_same_side_new_zone_still_updates():
+    f = FakeMT5(price=3700.0)
+    t = fresh(f)
+    a = Signal(symbol="XAUUSD", side="BUY", order_kind="LIMIT", entry=3665.2, entry_range=(3659.7, 3665.2),
+               sl=3650.7, tps=[3667.7])
+    b = Signal(symbol="XAUUSD", side="BUY", order_kind="LIMIT", entry=3663.7, entry_range=(3659.7, 3663.7),
+               sl=3650.7, tps=[3667.7])
+    t.open_signal(a, 50, label="DFC-070", meta={"channel": "DFC", "num": 160})
+    t.open_signal(b, 51, label="DFC-071", meta={"channel": "DFC", "num": 160})
+    assert t.register["DFC-070"]["status"] == "UPDATED", t.register["DFC-070"]
+    assert t.register["DFC-071"]["status"] in ("WAITING", "PENDING")
+
+
 if __name__ == "__main__":
     bad = 0
     for fn in TESTS:
