@@ -1,5 +1,5 @@
 {
-  "version": 14,
+  "version": 15,
   "enabled": true,
   "allowed_symbols": [],
   "blocked_symbols": [],
@@ -125,7 +125,7 @@
     "ECLASS": 5,
     "DFC": 5
   },
-  "layer_tp": "each",
+  "layer_tp": "common",
   "unplace_beyond_pips": 150,
   "layers_at_start": {
     "ECLASS": 2,
